@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs the global pre-commit hook when configured, or falls back to local gitleaks when installed.
+# Repositories using core.hooksPath=.githooks bypass global hooks unless chained here.
+# Contributors without global hooks or gitleaks exit cleanly.
+set -euo pipefail
+
+GLOBAL_HOOKS="$(git config --global --get core.hooksPath 2>/dev/null || true)"
+GLOBAL_HOOKS="${GLOBAL_HOOKS/#\~/$HOME}"
+[[ -n "$GLOBAL_HOOKS" ]] || GLOBAL_HOOKS="$HOME/.config/git/hooks"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+if [[ -d "$GLOBAL_HOOKS" ]]; then
+    GLOBAL_HOOKS_REAL="$(cd "$GLOBAL_HOOKS" && pwd -P)"
+    if [[ "$GLOBAL_HOOKS_REAL" != "$HERE" && -x "$GLOBAL_HOOKS_REAL/pre-commit" ]]; then
+        exec "$GLOBAL_HOOKS_REAL/pre-commit" "$@"
+    fi
+fi
+
+GITLEAKS="$(command -v gitleaks 2>/dev/null || true)"
+if [[ -z "$GITLEAKS" ]]; then
+    for candidate in "$HOME/.local/bin/gitleaks" "/opt/homebrew/bin/gitleaks" "/usr/local/bin/gitleaks"; do
+        if [[ -x "$candidate" ]]; then
+            GITLEAKS="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -n "$GITLEAKS" ]]; then
+    exec "$GITLEAKS" git --pre-commit --staged --redact --no-banner
+fi
+
+exit 0

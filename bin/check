@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Offline verification script for Tabbed Workspaces. Run before pushing; bin/merge runs it on merged main.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CI=1
+
+echo "==> Checking shell syntax (bin/ and .githooks/)"
+shell_files=()
+for script in bin/* .githooks/*; do
+    [[ -f "$script" ]] || continue
+    shell_files+=("$script")
+done
+if [[ ${#shell_files[@]} -gt 0 ]]; then
+    for script in "${shell_files[@]}"; do
+        bash -n "$script"
+    done
+    if command -v shellcheck >/dev/null 2>&1; then
+        shellcheck "${shell_files[@]}"
+    fi
+fi
+
+echo "==> Checking Node script syntax (scripts/*.mjs)"
+shopt -s nullglob
+for mjs_file in scripts/*.mjs; do
+    node --check "$mjs_file"
+done
+shopt -u nullglob
+
+echo "==> Checking CLAUDE.md symlink"
+if [[ ! -L CLAUDE.md || "$(readlink CLAUDE.md)" != "AGENTS.md" ]]; then
+    echo "check: CLAUDE.md must be a symlink pointing to AGENTS.md" >&2
+    exit 1
+fi
+
+echo "==> Checking LICENSE file"
+if [[ ! -f LICENSE ]] || ! grep -Fq "MIT License" LICENSE; then
+    echo "check: root LICENSE must contain 'MIT License'" >&2
+    exit 1
+fi
+
+echo "==> Validating JSON configuration files"
+for json_file in package.json paseo-plugin.json paseo.json tsconfig.json tsconfig.client.json; do
+    [[ -f "$json_file" ]] || {
+        echo "check: missing required file $json_file" >&2
+        exit 1
+    }
+    node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$json_file"
+done
+
+if [[ ! -d node_modules || ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    echo "==> Syncing dependencies (npm ci --ignore-scripts)"
+    npm ci --no-audit --no-fund --ignore-scripts
+fi
+
+echo "==> npm run audit"
+npm run --silent audit
+
+echo "==> npm run typecheck"
+npm run --silent typecheck
+
+echo "==> npm run test"
+npm run --silent test
+
+echo "==> Verifying packaged file list"
+pack_json="$(npm pack --dry-run --ignore-scripts --json)"
+node -e '
+const fs = require("node:fs");
+const pkgManifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const declaredFiles = Array.isArray(pkgManifest.files) ? pkgManifest.files : null;
+const data = JSON.parse(process.argv[1]);
+const pkg = Array.isArray(data)
+  ? data[0]
+  : Array.isArray(data?.files)
+    ? data
+    : Object.values(data ?? {})[0];
+const files = (pkg?.files ?? []).map((entry) => entry.path);
+const required = ["paseo-plugin.json", "LICENSE", "OVERVIEW.md", "index.client.tsx", "index.server.ts"];
+const forbiddenPrefixes = ["bin/", ".githooks/", ".github/", "tests/", "server/", "docs/"];
+const forbiddenExact = new Set(["AGENTS.md", "CLAUDE.md", "paseo.json", "shared/rpc.ts"]);
+const forbiddenRpcRe = /^shared\/rpc\.(?:[cm]?ts|tsx|[cm]?js|jsx|\*)$/i;
+const allowedRootFiles = new Set([
+  "package.json",
+  "README.md",
+  "paseo-plugin.json",
+  "LICENSE",
+  "OVERVIEW.md",
+  "index.client.tsx",
+  "index.server.ts",
+]);
+const allowedDirPrefixes = ["client/", "shared/", "assets/"];
+const overviewTranslationRe = /^OVERVIEW\.[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*\.md$/;
+const isForbiddenPath = (p) =>
+  forbiddenExact.has(p) ||
+  forbiddenRpcRe.test(p) ||
+  forbiddenPrefixes.some((prefix) => p === prefix.slice(0, -1) || p.startsWith(prefix));
+const isAllowedPath = (p) => {
+  if (
+    !p ||
+    p.startsWith("/") ||
+    p.includes("\\") ||
+    p.split("/").some((seg) => seg === "." || seg === "..")
+  ) {
+    return false;
+  }
+  return (
+    allowedRootFiles.has(p) ||
+    overviewTranslationRe.test(p) ||
+    allowedDirPrefixes.some((prefix) => p.startsWith(prefix))
+  );
+};
+const isAllowedDeclaredEntry = (rawEntry) => {
+  if (typeof rawEntry !== "string") return false;
+  const entry = rawEntry.trim().replace(/^\.\//, "");
+  if (!entry || isForbiddenPath(entry)) return false;
+  if (entry === "OVERVIEW.*.md" || allowedDirPrefixes.includes(entry + "/")) {
+    return true;
+  }
+  return isAllowedPath(entry);
+};
+const errors = [];
+if (!declaredFiles || declaredFiles.length === 0) {
+  errors.push("package.json files field must be a non-empty array");
+} else {
+  for (const entry of declaredFiles) {
+    if (!isAllowedDeclaredEntry(entry)) {
+      errors.push("unexpected entry in package.json files: " + String(entry));
+    }
+  }
+}
+if (files.length === 0) {
+  errors.push("npm pack returned an empty file list");
+}
+for (const req of required) {
+  if (!files.includes(req)) {
+    errors.push("missing required file in file list: " + req);
+  }
+}
+for (const file of files) {
+  if (isForbiddenPath(file)) {
+    errors.push("forbidden repo-only file in file list: " + file);
+  } else if (!isAllowedPath(file)) {
+    errors.push("unexpected file outside packaged allowlist: " + file);
+  }
+}
+if (errors.length > 0) {
+  console.error("check: file list validation failed:\n" + errors.map((e) => "  - " + e).join("\n"));
+  process.exit(1);
+}
+console.log("    OK (" + files.length + " files included)");
+' "$pack_json"
+
+echo "==> bin/check passed"
+if ! git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    echo "==> no git HEAD yet; skipping commit stamp"
+elif [[ -z "$(git status --porcelain)" ]]; then
+    git rev-parse HEAD > "$(git rev-parse --git-dir)/check-passed"
+    echo "==> stamped $(git rev-parse --short HEAD) as checked"
+else
+    rm -f "$(git rev-parse --git-dir)/check-passed"
+    echo "==> working tree is not clean; not stamped (commit, then run ./bin/check again before git push)"
+fi

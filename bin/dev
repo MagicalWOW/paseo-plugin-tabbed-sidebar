@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Installs or reloads this local checkout in Paseo for development.
+# Usage: bin/dev [--dry-run] [--status] [--logs] [--id <runtime-id>] [--host <url>] [--help]
+set -euo pipefail
+
+usage() {
+    sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$REPO_ROOT"
+
+DEFAULT_ID="$(node -e '
+const fs = require("node:fs");
+const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+if (!manifest.id || typeof manifest.id !== "string") process.exit(1);
+process.stdout.write(manifest.id);
+' "$REPO_ROOT/paseo-plugin.json")"
+
+PLUGIN_ID="$DEFAULT_ID"
+PASEO_HOST=""
+DRY_RUN=0
+ACTION="up"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --status)
+            ACTION="status"
+            shift
+            ;;
+        --logs)
+            ACTION="logs"
+            shift
+            ;;
+        --id)
+            [[ $# -ge 2 ]] || { echo "dev: missing value for --id" >&2; exit 2; }
+            PLUGIN_ID="$2"
+            shift 2
+            ;;
+        --id=*)
+            PLUGIN_ID="${1#--id=}"
+            shift
+            ;;
+        --host)
+            [[ $# -ge 2 ]] || { echo "dev: missing value for --host" >&2; exit 2; }
+            PASEO_HOST="$2"
+            shift 2
+            ;;
+        --host=*)
+            PASEO_HOST="${1#--host=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "dev: unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+run_paseo() {
+    if [[ -n "$PASEO_HOST" ]]; then
+        paseo plugin --host "$PASEO_HOST" "$@"
+    else
+        paseo plugin "$@"
+    fi
+}
+
+if [[ "$ACTION" == "status" ]]; then
+    command -v paseo >/dev/null 2>&1 || { echo "dev: paseo CLI not found on PATH" >&2; exit 1; }
+    if [[ -n "$PASEO_HOST" ]]; then
+        exec paseo plugin --host "$PASEO_HOST" ls "$PLUGIN_ID"
+    fi
+    exec paseo plugin ls "$PLUGIN_ID"
+fi
+
+if [[ "$ACTION" == "logs" ]]; then
+    command -v paseo >/dev/null 2>&1 || { echo "dev: paseo CLI not found on PATH" >&2; exit 1; }
+    if [[ -n "$PASEO_HOST" ]]; then
+        exec paseo plugin --host "$PASEO_HOST" logs "$PLUGIN_ID"
+    fi
+    exec paseo plugin logs "$PLUGIN_ID"
+fi
+
+if [[ ! -d node_modules || ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    echo "==> Syncing dependencies (npm ci --ignore-scripts)"
+    npm ci --no-audit --no-fund --ignore-scripts
+fi
+
+echo "==> Running typecheck"
+npm run --silent typecheck
+
+if ! command -v paseo >/dev/null 2>&1; then
+    echo "dev: paseo CLI is not installed on PATH; skipping install/reload."
+    echo "     Install Paseo CLI, then run: paseo plugin install \"$REPO_ROOT\" --id \"$PLUGIN_ID\""
+    exit 0
+fi
+
+list_json="$(run_paseo ls --json)"
+install_info="$(node -e '
+const parsed = JSON.parse(process.argv[1]);
+const id = process.argv[2];
+const items = Array.isArray(parsed) ? parsed : [];
+const found = items.find((item) => item && item.id === id);
+if (!found) {
+  process.stdout.write("__MISSING__\t__MISSING__");
+} else {
+  const clean = (value) => (value == null || value === "" ? "__EMPTY__" : String(value).replace(/[\t\r\n]/g, " "));
+  process.stdout.write(clean(found.path) + "\t" + clean(found.status));
+}
+' "$list_json" "$PLUGIN_ID")"
+
+IFS=$'\t' read -r existing_path existing_status <<<"$install_info"
+
+if [[ "$existing_path" == "__MISSING__" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "==> [dry-run] Would install $PLUGIN_ID from $REPO_ROOT"
+        exit 0
+    fi
+    echo "==> Installing $PLUGIN_ID from $REPO_ROOT"
+    run_paseo install "$REPO_ROOT" --id "$PLUGIN_ID"
+elif [[ "$existing_path" == "$REPO_ROOT" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "==> [dry-run] Would reload $PLUGIN_ID (currently $existing_status) from $REPO_ROOT"
+        exit 0
+    fi
+    echo "==> Reloading $PLUGIN_ID from $REPO_ROOT"
+    run_paseo reload "$PLUGIN_ID"
+else
+    echo "dev: refusing to overwrite '$PLUGIN_ID': currently installed from '$existing_path', not '$REPO_ROOT'." >&2
+    echo "     Removing an existing installation deletes its saved settings." >&2
+    echo "     For side-by-side testing, run: ./bin/dev --id ${PLUGIN_ID}-dev" >&2
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "==> [dry-run] No daemon changes would be made."
+        exit 0
+    fi
+    exit 1
+fi
+
+run_paseo ls "$PLUGIN_ID"

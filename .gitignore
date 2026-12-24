@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+*.log
+*.tgz
+build/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+.paseo/
+internal-docs/

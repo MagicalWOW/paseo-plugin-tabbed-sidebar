@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Verifies GitHub release readiness for Tabbed Workspaces.
+# Usage: bin/deploy [--dry-run] [--help]
+# Distribution is GitHub-only; never publishes to npm or opens pull requests.
+set -euo pipefail
+
+usage() {
+    sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "$REPO_ROOT"
+
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "deploy: unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+fail() { echo "ERROR: $*" >&2; exit 1; }
+guard() { if [[ "$DRY_RUN" -eq 1 ]]; then echo "WARNING (dry run): $*" >&2; else fail "$*"; fi; }
+
+echo "==> 1. Checking Git state (clean, on main, pushed)"
+[[ -z "$(git status --porcelain)" ]] || guard "working tree is not clean; commit first"
+[[ "$(git branch --show-current)" == "main" ]] || guard "not on main"
+git fetch --quiet origin main
+[[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || guard "HEAD is not origin/main; push (or pull) first"
+
+echo "==> 2. Running bin/check"
+./bin/check
+
+commit="$(git rev-parse HEAD)"
+metadata="$(node -e '
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const manifest = JSON.parse(fs.readFileSync("paseo-plugin.json", "utf8"));
+process.stdout.write([
+  pkg.version ?? "",
+  manifest.id ?? "",
+  manifest.requirements?.paseo ?? "",
+].join("\t"));
+')"
+IFS=$'\t' read -r version plugin_id paseo_req <<<"$metadata"
+tag="v$version"
+if git show-ref --verify --quiet "refs/tags/$tag"; then
+    tag_commit="$(git rev-list -n 1 "$tag")"
+    if [[ "$tag_commit" == "$commit" ]]; then
+        tag_status="exists at HEAD ($commit)"
+    else
+        tag_status="exists at $tag_commit (differs from HEAD)"
+    fi
+else
+    tag_status="not created yet"
+fi
+
+echo "==> 3. GitHub release summary"
+echo "    plugin id:    $plugin_id"
+echo "    version:      $version"
+echo "    tag:          $tag ($tag_status)"
+echo "    requirements: paseo $paseo_req"
+echo "    commit:       $commit"
+echo ""
+echo "Next steps (manual GitHub-only distribution):"
+if [[ "$tag_status" == "not created yet" ]]; then
+    echo "  - Tag and push on main:"
+    echo "      git tag $tag && git push origin $tag"
+elif [[ "$tag_status" == *"differs from HEAD"* ]]; then
+    echo "  - Bump package.json version (and package-lock.json), commit via bin/merge, then tag and push."
+fi
+echo "  - Test a fresh GitHub install on a Paseo daemon:"
+echo "      paseo plugin add git:MagicalWOW/paseo-plugin-tabbed-sidebar --ref $tag"
+echo "  - Submit to the Paseo plugin directory:"
+echo "      https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"
+echo "      Source: https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar"

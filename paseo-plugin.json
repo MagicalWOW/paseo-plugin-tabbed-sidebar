@@ -1,0 +1,12 @@
+{
+  "id": "tabbed-workspaces",
+  "name": "Tabbed Workspaces",
+  "description": "Organize Paseo projects across all connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.",
+  "media": [
+    "assets/screenshot-en.png",
+    "assets/demo.gif"
+  ],
+  "requirements": {
+    "paseo": ">=0.21.0"
+  }
+}
