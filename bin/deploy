@@ -3,10 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-case "$*" in
-    --dry-run) echo "Dry run: skipping remote and branch checks" ;;
-    -h|--help) echo "Usage: bin/deploy [--dry-run]"; exit 0 ;;
-    '')
+case "$#:${1:-}" in
+    1:--dry-run) echo "Dry run: skipping remote and branch checks" ;;
+    1:-h|1:--help) echo "Usage: bin/deploy [--dry-run]"; exit 0 ;;
+    0:)
         [[ "$(git branch --show-current)" == main && -z "$(git status --porcelain)" ]] || { echo "deploy: run from clean main" >&2; exit 1; }
         git fetch --quiet origin main
         [[ "$(git rev-parse HEAD)" == "$(git rev-parse FETCH_HEAD)" ]] || { echo "deploy: main must match origin/main" >&2; exit 1; } ;;
@@ -14,15 +14,23 @@ case "$*" in
 esac
 
 npm_config_offline=true ./bin/check
-meta="$(node -p 'const p = require("./package.json"); `${p.name}\t${p.version}`')"
-IFS=$'\t' read -r package version <<<"$meta"
+pkg="$(<package.json)"
+package="" version=""
+[[ "$pkg" =~ \"name\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && package="${BASH_REMATCH[1]}"
+[[ "$pkg" =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && version="${BASH_REMATCH[1]}"
+if [[ -z "$package" || -z "$version" ]]; then
+    meta="$(node -p 'const p = require("./package.json"); `${p.name}\t${p.version}`')"
+    IFS=$'\t' read -r package version <<<"$meta"
+fi
 echo "Verified $package@$version ($(git rev-parse --short HEAD))"
 if git show-ref --verify --quiet "refs/tags/v$version"; then
     echo "Tag v$version exists. For the next release, run ./bin/release major, minor, patch or security."
 else
     echo "To release this version, run ./bin/release $version from clean, pushed main."
 fi
-echo "After the GitHub Release publishes to npm, verify a fresh install:"
-echo "  paseo plugin add npm:$package@$version"
-echo "For the first listing, submit npm:$package as Source at:"
-echo "  https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"
+printf '%s\n' \
+    "A stable tag push triggers npm publishing, then GitHub Actions creates the GitHub Release." \
+    "After publication, verify a fresh install:" \
+    "  paseo plugin add npm:$package@$version" \
+    "For the first listing, submit npm:$package as Source at:" \
+    "  https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"

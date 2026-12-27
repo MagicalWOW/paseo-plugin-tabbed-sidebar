@@ -1,16 +1,17 @@
-name: Publish to npm
+name: Publish to npm and GitHub
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
   publish:
-    if: github.repository == 'MagicalWOW/paseo-plugin-tabbed-sidebar' && !github.event.release.prerelease
+    if: github.repository == 'MagicalWOW/paseo-plugin-tabbed-sidebar' && !github.event.deleted
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     environment: npm-release
     steps:
@@ -23,5 +24,16 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Verify release identity
-        run: node -e 'const p = require("./package.json"); if (p.name !== "@magicalwow/paseo-tabbed-workspaces" || process.env.GITHUB_REF !== `refs/tags/v${p.version}`) process.exit(1);'
+        run: node -e 'const { name, version } = require("./package.json"); if (name !== "@magicalwow/paseo-tabbed-workspaces" || typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || process.env.GITHUB_REF !== `refs/tags/v${version}`) throw new Error("Expected stable vX.Y.Z tag matching package");'
       - run: npm publish --access public --provenance --ignore-scripts
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
