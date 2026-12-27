@@ -1,561 +1,603 @@
 import {
-  type PluginSidebarViewProps,
+  type ProjectRef,
   usePaseo,
   useWorkspace,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { formatError } from "../shared/errors";
-import type { WorkspaceTab } from "../shared/settings";
-import { handleEnterKey } from "./ui-utils";
+import {
+  QUICK_TAB_EMOJIS,
+  TAB_COLOR_KEYS,
+  TAB_ICON_NAMES,
+  type TabColorKey,
+  truncateCodeUnitsSafely,
+  type WorkspaceTab,
+  type WorkspaceTabAppearance,
+} from "../shared/settings";
+import { archiveWorkspace } from "./sidebar-menu-models";
+import {
+  ModalButton,
+  ModalShell,
+  ModalTextInput,
+  useArchivableDoneWorkspaces,
+  useSidebarContext,
+} from "./sidebar-ui";
+import { resolveTabColorHex, withHexAlpha } from "./theme-metrics";
 
 const staticStyles = StyleSheet.create({
-  bodyGap14: {
-    gap: 14,
-  },
-  bodyGap16: {
-    gap: 16,
-  },
-  sectionGap8: {
-    gap: 8,
-  },
-  hintText: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  smallHintText: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  sectionLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  largeInput: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 9,
-    borderWidth: 1,
-    fontSize: 15,
-  },
-  mediumInput: {
-    flex: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 8,
-    borderWidth: 1,
-    fontSize: 14,
-  },
-  inlineRow: {
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "center",
-  },
-  actionsRow: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 10,
-  },
-  actionsRowCompactGap: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 8,
-  },
-  secondaryButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  resetButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  primaryButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    borderRadius: 8,
-  },
-  compactPrimaryButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 8,
-  },
-  orderButton: {
-    flex: 1,
-    flexDirection: "row",
+  body: { gap: 14 },
+  section: { gap: 8 },
+  hint: { lineHeight: 18 },
+  smallHint: { lineHeight: 17 },
+  sectionLabel: { fontWeight: "600" },
+  inlineRow: { flexDirection: "row", gap: 8, alignItems: "center" },
+  wrapRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" },
+  colorChip: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
-    gap: 6,
-    paddingVertical: 9,
-    borderRadius: 8,
+  },
+  colorDot: { width: 14, height: 14, borderRadius: 7 },
+  iconChip: {
+    minWidth: 32,
+    height: 32,
+    paddingHorizontal: 6,
+    borderRadius: 7,
     borderWidth: 1,
-  },
-  dangerDivider: {
-    borderTopWidth: 1,
-    paddingTop: 14,
-    gap: 8,
-  },
-  dangerButton: {
-    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderWidth: 1,
   },
-  buttonText14: {
-    fontSize: 14,
-  },
-  buttonText14Bold: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  buttonText13: {
-    fontSize: 13,
-  },
-  buttonText13Bold: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  disabledOpacity: {
-    opacity: 0.45,
-  },
+  actionsRow: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
+  dangerDivider: { borderTopWidth: 1, paddingTop: 14, gap: 8 },
+  archiveList: { maxHeight: 200, borderRadius: 8, borderWidth: 1 },
+  archiveListContent: { paddingVertical: 4 },
+  archiveListItem: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  archiveListItemText: { flex: 1, minWidth: 0 },
+  archiveBranch: { maxWidth: 110 },
 });
 
-export function CreateTabModal({
-  open,
-  targetProjectName,
-  theme,
-  saving,
-  onOpenChange,
-  onCreate,
+function TabAppearanceEditor({
+  icon,
+  emoji,
+  color,
+  disabled,
+  onChangeIcon,
+  onChangeEmoji,
+  onChangeColor,
 }: {
-  open: boolean;
-  targetProjectName?: string | null;
-  theme: PluginSidebarViewProps["theme"];
-  saving: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreate: (name: string) => Promise<void>;
+  icon: string | null;
+  emoji: string | null;
+  color: TabColorKey | null;
+  disabled: boolean;
+  onChangeIcon: (next: string | null) => void;
+  onChangeEmoji: (next: string | null) => void;
+  onChangeColor: (next: TabColorKey | null) => void;
 }) {
-  const [name, setName] = useState("");
-
-  useEffect(() => {
-    if (open) setName("");
-  }, [open]);
-
-  const canCreate = name.trim().length > 0 && !saving;
-
-  function submit() {
-    if (!canCreate) return;
-    void onCreate(name.trim());
-  }
+  const { theme, typography, text, t } = useSidebarContext();
+  const accentHex = resolveTabColorHex(color ?? undefined);
+  const chipStyle = (selected: boolean) => [
+    staticStyles.iconChip,
+    {
+      borderColor: selected ? theme.colors.accent : theme.colors.border,
+      backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+    },
+  ];
 
   return (
-    <Modal
-      title="New tab"
-      icon={<Icon name="FolderPlus" size={18} color={theme.colors.foreground} />}
-      open={open}
-      onOpenChange={onOpenChange}
-    >
-      <Modal.Content>
-        {open ? (
-          <View style={staticStyles.bodyGap14}>
-            <Text style={[staticStyles.hintText, { color: theme.colors.foregroundMuted }]}>
-              {targetProjectName
-                ? `Create a tab and move "${targetProjectName}" into it.`
-                : "Create an empty tab, then drag projects onto it or use the project menu."}
-            </Text>
-            <TextInput
-              autoFocus
-              editable={!saving}
-              value={name}
-              onChangeText={setName}
-              onKeyPress={(event) => handleEnterKey(event, submit)}
-              onSubmitEditing={submit}
-              submitBehavior={Platform.OS === "web" ? undefined : "submit"}
-              returnKeyType="done"
-              placeholder="Tab name"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              accessibilityLabel="New tab name"
-              style={[
-                staticStyles.largeInput,
-                {
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface1,
-                  color: theme.colors.foreground,
-                },
-              ]}
-            />
-            <View style={staticStyles.actionsRow}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={saving}
-                onPress={() => onOpenChange(false)}
-                style={[
-                  staticStyles.secondaryButton,
-                  {
-                    borderColor: theme.colors.border,
-                    backgroundColor: theme.colors.surface1,
-                  },
-                ]}
-              >
-                <Text style={[staticStyles.buttonText14, { color: theme.colors.foreground }]}>
-                  Cancel
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!canCreate}
-                onPress={submit}
-                style={[
-                  staticStyles.primaryButton,
-                  { backgroundColor: theme.colors.accent },
-                  !canCreate ? staticStyles.disabledOpacity : null,
-                ]}
-              >
-                <Text
-                  style={[staticStyles.buttonText14Bold, { color: theme.colors.accentForeground }]}
-                >
-                  {saving ? "Creating…" : "Create tab"}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-      </Modal.Content>
-    </Modal>
-  );
-}
-
-export function ManageTabModal({
-  tab,
-  tabIndex,
-  tabCount,
-  theme,
-  saving,
-  onClose,
-  onRename,
-  onMove,
-  onDelete,
-}: {
-  tab: WorkspaceTab | null;
-  tabIndex: number;
-  tabCount: number;
-  theme: PluginSidebarViewProps["theme"];
-  saving: boolean;
-  onClose: () => void;
-  onRename: (tabId: string, nextName: string) => Promise<void>;
-  onMove: (tabId: string, direction: -1 | 1) => Promise<void>;
-  onDelete: (tabId: string) => Promise<void>;
-}) {
-  const [name, setName] = useState(tab?.name ?? "");
-
-  useEffect(() => {
-    setName(tab?.name ?? "");
-  }, [tab?.id, tab?.name]);
-
-  const canSaveName = Boolean(tab) && name.trim().length > 0 && name.trim() !== tab?.name && !saving;
-
-  function submitRename() {
-    if (!tab || !canSaveName) return;
-    void onRename(tab.id, name.trim());
-  }
-
-  return (
-    <Modal
-      title={tab ? `Manage "${tab.name}"` : "Manage tab"}
-      icon={<Icon name="SlidersHorizontal" size={18} color={theme.colors.foreground} />}
-      open={Boolean(tab)}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
-      }}
-    >
-      <Modal.Content>
-        {tab ? (
-          <View style={staticStyles.bodyGap16}>
-            <View style={staticStyles.sectionGap8}>
-              <Text style={[staticStyles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                Rename tab
-              </Text>
-              <View style={staticStyles.inlineRow}>
-                <TextInput
-                  editable={!saving}
-                  value={name}
-                  onChangeText={setName}
-                  onKeyPress={(event) => handleEnterKey(event, submitRename)}
-                  onSubmitEditing={submitRename}
-                  submitBehavior={Platform.OS === "web" ? undefined : "submit"}
-                  returnKeyType="done"
-                  placeholder="Tab name"
-                  placeholderTextColor={theme.colors.foregroundMuted}
-                  accessibilityLabel="Tab name"
-                  style={[
-                    staticStyles.mediumInput,
-                    {
-                      borderColor: theme.colors.border,
-                      backgroundColor: theme.colors.surface1,
-                      color: theme.colors.foreground,
-                    },
-                  ]}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={!canSaveName}
-                  onPress={submitRename}
-                  style={[
-                    staticStyles.compactPrimaryButton,
-                    { backgroundColor: theme.colors.accent },
-                    !canSaveName ? staticStyles.disabledOpacity : null,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      staticStyles.buttonText13Bold,
-                      { color: theme.colors.accentForeground },
-                    ]}
-                  >
-                    Save
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {tabCount > 1 ? (
-              <View style={staticStyles.sectionGap8}>
-                <Text style={[staticStyles.sectionLabel, { color: theme.colors.foregroundMuted }]}>
-                  Order
-                </Text>
-                <View style={staticStyles.inlineRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={saving || tabIndex <= 0}
-                    onPress={() => void onMove(tab.id, -1)}
-                    style={[
-                      staticStyles.orderButton,
-                      {
-                        borderColor: theme.colors.border,
-                        backgroundColor: theme.colors.surface1,
-                      },
-                      saving || tabIndex <= 0 ? staticStyles.disabledOpacity : null,
-                    ]}
-                  >
-                    <Icon name="ArrowLeft" size={14} color={theme.colors.foreground} />
-                    <Text style={[staticStyles.buttonText13, { color: theme.colors.foreground }]}>
-                      Move left
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={saving || tabIndex >= tabCount - 1}
-                    onPress={() => void onMove(tab.id, 1)}
-                    style={[
-                      staticStyles.orderButton,
-                      {
-                        borderColor: theme.colors.border,
-                        backgroundColor: theme.colors.surface1,
-                      },
-                      saving || tabIndex >= tabCount - 1 ? staticStyles.disabledOpacity : null,
-                    ]}
-                  >
-                    <Text style={[staticStyles.buttonText13, { color: theme.colors.foreground }]}>
-                      Move right
-                    </Text>
-                    <Icon name="ArrowRight" size={14} color={theme.colors.foreground} />
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-
-            <View style={[staticStyles.dangerDivider, { borderTopColor: theme.colors.border }]}>
-              <Text style={[staticStyles.smallHintText, { color: theme.colors.foregroundMuted }]}>
-                Deleting this tab moves its assigned projects back to Unassigned. Paseo projects
-                and workspaces are not deleted.
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                disabled={saving}
-                onPress={() => void onDelete(tab.id)}
-                style={[
-                  staticStyles.dangerButton,
-                  { borderColor: theme.colors.statusDanger },
-                ]}
-              >
-                <Icon name="Trash2" size={14} color={theme.colors.statusDanger} />
-                <Text
-                  style={[staticStyles.buttonText14Bold, { color: theme.colors.statusDanger }]}
-                >
-                  Delete tab
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-      </Modal.Content>
-    </Modal>
-  );
-}
-
-function RenameWorkspaceBody({
-  reference,
-  theme,
-  onClose,
-}: {
-  reference: WorkspaceRef;
-  theme: PluginSidebarViewProps["theme"];
-  onClose: () => void;
-}) {
-  const workspace = useWorkspace(reference, (w) => ({
-    id: w.id,
-    name: w.name,
-    title: w.title,
-  }));
-  const paseo = usePaseo();
-  const toast = useToast();
-  const [titleDraft, setTitleDraft] = useState("");
-
-  useEffect(() => {
-    if (workspace) {
-      setTitleDraft(workspace.title ?? workspace.name);
-    }
-  }, [workspace?.id]);
-
-  const renameMutation = useMutation({
-    mutationFn: async (nextTitle: string | null) => {
-      await paseo.workspaces.ref(reference).setTitle(nextTitle);
-    },
-    onSuccess: (_, nextTitle) => {
-      toast.show(nextTitle ? "Workspace renamed" : "Workspace title reset", { variant: "success" });
-      onClose();
-    },
-    onError: (error) => {
-      toast.error(formatError(error));
-    },
-  });
-
-  if (!workspace) {
-    return (
-      <Text style={[staticStyles.buttonText13, { color: theme.colors.foregroundMuted }]}>
-        Workspace is no longer available.
-      </Text>
-    );
-  }
-
-  const currentDisplayTitle = workspace.title ?? workspace.name;
-  const canRename =
-    !renameMutation.isPending &&
-    titleDraft.trim().length > 0 &&
-    titleDraft.trim() !== currentDisplayTitle;
-
-  function submit() {
-    if (!canRename) return;
-    renameMutation.mutate(titleDraft.trim());
-  }
-
-  return (
-    <View style={staticStyles.bodyGap14}>
-      <TextInput
-        autoFocus
-        editable={!renameMutation.isPending}
-        value={titleDraft}
-        onChangeText={setTitleDraft}
-        onKeyPress={(event) => handleEnterKey(event, submit)}
-        onSubmitEditing={submit}
-        submitBehavior={Platform.OS === "web" ? undefined : "submit"}
-        returnKeyType="done"
-        placeholder="Workspace title"
-        placeholderTextColor={theme.colors.foregroundMuted}
-        accessibilityLabel="Workspace title"
-        style={[
-          staticStyles.largeInput,
-          {
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface1,
-            color: theme.colors.foreground,
-          },
-        ]}
-      />
-      <View style={staticStyles.actionsRowCompactGap}>
-        {workspace.title ? (
+    <View style={staticStyles.body}>
+      <View style={staticStyles.section}>
+        <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.colorLabel")}</Text>
+        <View style={staticStyles.wrapRow}>
           <Pressable
             accessibilityRole="button"
-            disabled={renameMutation.isPending}
-            onPress={() => renameMutation.mutate(null)}
+            accessibilityLabel={t("modals.defaultColorLabel")}
+            accessibilityState={{ selected: color === null }}
+            disabled={disabled}
+            onPress={() => onChangeColor(null)}
             style={[
-              staticStyles.resetButton,
+              staticStyles.colorChip,
               {
-                borderColor: theme.colors.border,
+                borderColor: color === null ? theme.colors.accent : theme.colors.border,
                 backgroundColor: theme.colors.surface1,
               },
             ]}
           >
-            <Text style={[staticStyles.buttonText14, { color: theme.colors.foreground }]}>
-              Reset
-            </Text>
+            <Icon name="Slash" size={12} color={theme.colors.foregroundMuted} />
           </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          disabled={renameMutation.isPending}
-          onPress={onClose}
-          style={[
-            staticStyles.secondaryButton,
-            {
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface1,
-            },
-          ]}
-        >
-          <Text style={[staticStyles.buttonText14, { color: theme.colors.foreground }]}>Cancel</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          disabled={!canRename}
-          onPress={submit}
-          style={[
-            staticStyles.primaryButton,
-            { backgroundColor: theme.colors.accent },
-            !canRename ? staticStyles.disabledOpacity : null,
-          ]}
-        >
-          <Text style={[staticStyles.buttonText14Bold, { color: theme.colors.accentForeground }]}>
-            {renameMutation.isPending ? "Saving…" : "Save"}
-          </Text>
-        </Pressable>
+          {TAB_COLOR_KEYS.map((key) => {
+            const hex = resolveTabColorHex(key)!;
+            const selected = color === key;
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="button"
+                accessibilityLabel={t(`colors.${key}`)}
+                accessibilityState={{ selected }}
+                disabled={disabled}
+                onPress={() => onChangeColor(selected ? null : key)}
+                style={[
+                  staticStyles.colorChip,
+                  {
+                    borderColor: selected ? theme.colors.foreground : "transparent",
+                    backgroundColor: selected ? withHexAlpha(hex, "26") : theme.colors.surface1,
+                  },
+                ]}
+              >
+                <View style={[staticStyles.colorDot, { backgroundColor: hex }]} />
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={staticStyles.section}>
+        <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.iconAndEmojiLabel")}</Text>
+        <View style={staticStyles.wrapRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("modals.clearIconLabel")}
+            accessibilityState={{ selected: !icon && !emoji }}
+            disabled={disabled}
+            onPress={() => {
+              onChangeIcon(null);
+              onChangeEmoji(null);
+            }}
+            style={chipStyle(!icon && !emoji)}
+          >
+            <Text style={text.smMuted}>{t("modals.clearIconLabel")}</Text>
+          </Pressable>
+          {TAB_ICON_NAMES.map((iconName) => {
+            const selected = icon === iconName && !emoji;
+            return (
+              <Pressable
+                key={iconName}
+                accessibilityRole="button"
+                accessibilityLabel={iconName}
+                accessibilityState={{ selected }}
+                disabled={disabled}
+                onPress={() => {
+                  onChangeEmoji(null);
+                  onChangeIcon(selected ? null : iconName);
+                }}
+                style={chipStyle(selected)}
+              >
+                <Icon
+                  name={iconName}
+                  size={15}
+                  color={selected ? (accentHex ?? theme.colors.foreground) : theme.colors.foregroundMuted}
+                />
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={staticStyles.wrapRow}>
+          {QUICK_TAB_EMOJIS.map((item) => {
+            const selected = emoji === item;
+            return (
+              <Pressable
+                key={item}
+                accessibilityRole="button"
+                accessibilityLabel={item}
+                accessibilityState={{ selected }}
+                disabled={disabled}
+                onPress={() => {
+                  onChangeIcon(null);
+                  onChangeEmoji(selected ? null : item);
+                }}
+                style={chipStyle(selected)}
+              >
+                <Text style={{ fontSize: typography.base }}>{item}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <ModalTextInput
+          editable={!disabled}
+          value={emoji ?? ""}
+          onChangeText={(value) => {
+            const trimmed = value.trim();
+            if (trimmed) {
+              onChangeIcon(null);
+              onChangeEmoji(truncateCodeUnitsSafely(trimmed, 16));
+            } else {
+              onChangeEmoji(null);
+            }
+          }}
+          placeholder={t("modals.emojiPlaceholder")}
+          accessibilityLabel={t("modals.emojiInputA11y")}
+          fontSize={typography.tab}
+        />
       </View>
     </View>
   );
 }
 
+export function TabModal({
+  tab,
+  targetProjectName,
+  tabIndex = -1,
+  tabCount = 0,
+  saving,
+  onClose,
+  onCreate,
+  onSave,
+  onMove,
+  onDelete,
+}: {
+  tab: WorkspaceTab | null;
+  targetProjectName?: string | null;
+  tabIndex?: number;
+  tabCount?: number;
+  saving: boolean;
+  onClose: () => void;
+  onCreate?: (name: string, appearance?: WorkspaceTabAppearance) => Promise<void>;
+  onSave?: (tabId: string, patch: { name: string } & WorkspaceTabAppearance) => Promise<void>;
+  onMove?: (tabId: string, direction: -1 | 1) => Promise<void>;
+  onDelete?: (tabId: string) => Promise<void>;
+}) {
+  const { theme, typography, text, t } = useSidebarContext();
+  const [name, setName] = useState(tab?.name ?? "");
+  const [icon, setIcon] = useState<string | null>(tab?.icon ?? null);
+  const [emoji, setEmoji] = useState<string | null>(tab?.emoji ?? null);
+  const [color, setColor] = useState<TabColorKey | null>(tab?.color ?? null);
+
+  useEffect(() => {
+    setName(tab?.name ?? "");
+    setIcon(tab?.icon ?? null);
+    setEmoji(tab?.emoji ?? null);
+    setColor(tab?.color ?? null);
+  }, [tab?.color, tab?.emoji, tab?.icon, tab?.id, tab?.name]);
+
+  const isManage = Boolean(tab);
+  const trimmedName = name.trim();
+  const hasChanges =
+    !tab ||
+    trimmedName !== tab.name ||
+    (icon ?? undefined) !== tab.icon ||
+    (emoji ?? undefined) !== tab.emoji ||
+    (color ?? undefined) !== tab.color;
+  const canSubmit = trimmedName.length > 0 && hasChanges && !saving;
+
+  function submit() {
+    if (!canSubmit) return;
+    if (tab) void onSave?.(tab.id, { name: trimmedName, icon, emoji, color });
+    else void onCreate?.(trimmedName, { icon, emoji, color });
+  }
+
+  return (
+    <ModalShell
+      title={tab ? t("modals.manageTabTitle", { name: tab.name }) : t("modals.createTabTitle")}
+      icon={isManage ? "SlidersHorizontal" : "FolderPlus"}
+      onClose={onClose}
+    >
+      {!isManage ? (
+        <Text style={[staticStyles.hint, text.tabMuted]}>
+          {targetProjectName
+            ? t("modals.createTabForProjectHint", { name: targetProjectName })
+            : t("modals.createTabHint")}
+        </Text>
+      ) : null}
+
+      <View style={staticStyles.section}>
+        {isManage ? (
+          <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.renameTabLabel")}</Text>
+        ) : null}
+        <ModalTextInput
+          autoFocus={!isManage}
+          editable={!saving}
+          value={name}
+          onChangeText={setName}
+          onSubmit={submit}
+          placeholder={t("modals.tabNamePlaceholder")}
+          accessibilityLabel={t(isManage ? "modals.tabNameA11y" : "modals.newTabNameA11y")}
+        />
+      </View>
+
+      <TabAppearanceEditor
+        icon={icon}
+        emoji={emoji}
+        color={color}
+        disabled={saving}
+        onChangeIcon={setIcon}
+        onChangeEmoji={setEmoji}
+        onChangeColor={setColor}
+      />
+
+      <View style={staticStyles.actionsRow}>
+        <ModalButton
+          label={t("modals.cancel")}
+          disabled={saving}
+          fontSize={isManage ? typography.tab : undefined}
+          onPress={onClose}
+        />
+        <ModalButton
+          variant="primary"
+          label={
+            isManage
+              ? t(saving ? "modals.saving" : "modals.save")
+              : t(saving ? "modals.creating" : "modals.createTabButton")
+          }
+          disabled={!canSubmit}
+          fontSize={isManage ? typography.tab : undefined}
+          onPress={submit}
+        />
+      </View>
+
+      {tab && tabCount > 1 && onMove ? (
+        <View style={staticStyles.section}>
+          <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.orderLabel")}</Text>
+          <View style={staticStyles.inlineRow}>
+            <ModalButton
+              flex
+              label={t("modals.moveLeft")}
+              disabled={saving || tabIndex <= 0}
+              fontSize={typography.tab}
+              leadingIcon={<Icon name="ArrowLeft" size={14} color={theme.colors.foreground} />}
+              onPress={() => void onMove(tab.id, -1)}
+            />
+            <ModalButton
+              flex
+              label={t("modals.moveRight")}
+              disabled={saving || tabIndex >= tabCount - 1}
+              fontSize={typography.tab}
+              trailingIcon={<Icon name="ArrowRight" size={14} color={theme.colors.foreground} />}
+              onPress={() => void onMove(tab.id, 1)}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {tab && onDelete ? (
+        <View style={[staticStyles.dangerDivider, { borderTopColor: theme.colors.border }]}>
+          <Text style={[staticStyles.smallHint, text.smMuted]}>{t("modals.deleteTabHint")}</Text>
+          <ModalButton
+            variant="danger"
+            label={t("modals.deleteTabButton")}
+            disabled={saving}
+            leadingIcon={<Icon name="Trash2" size={14} color={theme.colors.statusDanger} />}
+            onPress={() => void onDelete(tab.id)}
+          />
+        </View>
+      ) : null}
+    </ModalShell>
+  );
+}
+
 export function RenameWorkspaceModal({
   reference,
-  theme,
   onClose,
 }: {
-  reference: WorkspaceRef | null;
-  theme: PluginSidebarViewProps["theme"];
+  reference: WorkspaceRef;
   onClose: () => void;
 }) {
+  const { text, t } = useSidebarContext();
+  const workspace = useWorkspace(reference, (w) => ({ id: w.id, name: w.name, title: w.title }));
+  const paseo = usePaseo();
+  const toast = useToast();
+  const [titleDraft, setTitleDraft] = useState("");
+
+  useEffect(() => {
+    if (workspace) setTitleDraft(workspace.title ?? workspace.name);
+  }, [workspace?.id]);
+
+  const renameMutation = useMutation({
+    mutationFn: (nextTitle: string | null) => paseo.workspaces.ref(reference).setTitle(nextTitle),
+    onSuccess: (_, nextTitle) => {
+      toast.show(t(nextTitle ? "menus.workspaceRenamed" : "menus.workspaceTitleReset"), {
+        variant: "success",
+      });
+      onClose();
+    },
+    onError: (error) => toast.error(formatError(error)),
+  });
+
+  const canRename =
+    Boolean(workspace) &&
+    !renameMutation.isPending &&
+    titleDraft.trim().length > 0 &&
+    titleDraft.trim() !== (workspace?.title ?? workspace?.name);
+  const submit = () => {
+    if (canRename) renameMutation.mutate(titleDraft.trim());
+  };
+
   return (
-    <Modal
-      title="Rename workspace"
-      icon={<Icon name="Pencil" size={18} color={theme.colors.foreground} />}
-      open={Boolean(reference)}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
-      }}
+    <ModalShell title={t("modals.renameWorkspaceTitle")} icon="Pencil" onClose={onClose}>
+      {!workspace ? (
+        <Text style={text.tabMuted}>{t("modals.workspaceUnavailable")}</Text>
+      ) : (
+        <>
+          <ModalTextInput
+            autoFocus
+            editable={!renameMutation.isPending}
+            value={titleDraft}
+            onChangeText={setTitleDraft}
+            onSubmit={submit}
+            placeholder={t("modals.workspaceTitlePlaceholder")}
+            accessibilityLabel={t("modals.workspaceTitlePlaceholder")}
+          />
+          <View style={staticStyles.actionsRow}>
+            {workspace.title ? (
+              <ModalButton
+                label={t("modals.reset")}
+                disabled={renameMutation.isPending}
+                onPress={() => renameMutation.mutate(null)}
+              />
+            ) : null}
+            <ModalButton label={t("modals.cancel")} disabled={renameMutation.isPending} onPress={onClose} />
+            <ModalButton
+              variant="primary"
+              label={t(renameMutation.isPending ? "modals.saving" : "modals.save")}
+              disabled={!canRename}
+              onPress={submit}
+            />
+          </View>
+        </>
+      )}
+    </ModalShell>
+  );
+}
+
+export function ConfirmArchiveWorkspaceModal({
+  target,
+  onClose,
+}: {
+  target: { ref: WorkspaceRef; title: string };
+  onClose: () => void;
+}) {
+  const { theme, text, t } = useSidebarContext();
+  const paseo = usePaseo();
+  const toast = useToast();
+
+  const archiveMutation = useMutation({
+    mutationFn: () => archiveWorkspace(() => paseo.workspaces.ref(target.ref).archive()),
+    onSuccess: () => {
+      toast.show(t("menus.workspaceArchived"), { variant: "success" });
+      onClose();
+    },
+    onError: (error) => toast.error(formatError(error)),
+  });
+
+  return (
+    <ModalShell
+      title={t("modals.archiveWorkspaceTitle")}
+      icon="Archive"
+      iconColor={theme.colors.statusDanger}
+      dismissible={!archiveMutation.isPending}
+      onClose={onClose}
     >
-      <Modal.Content>
-        {reference ? (
-          <RenameWorkspaceBody reference={reference} theme={theme} onClose={onClose} />
+      <Text style={text.base}>{t("modals.archiveWorkspaceConfirm", { title: target.title })}</Text>
+      <View style={staticStyles.actionsRow}>
+        <ModalButton label={t("modals.cancel")} disabled={archiveMutation.isPending} onPress={onClose} />
+        <ModalButton
+          variant="danger"
+          label={t(archiveMutation.isPending ? "menus.archiving" : "modals.archiveWorkspaceButton")}
+          disabled={archiveMutation.isPending}
+          onPress={() => archiveMutation.mutate()}
+        />
+      </View>
+    </ModalShell>
+  );
+}
+
+function ArchiveDoneWorkspaceItem({ reference }: { reference: WorkspaceRef }) {
+  const { theme, text } = useSidebarContext();
+  const workspace = useWorkspace(reference, (w) => ({ title: w.title, name: w.name, branch: w.branch }));
+  if (!workspace) return null;
+  return (
+    <View style={staticStyles.archiveListItem}>
+      <Icon name="Archive" size={13} color={theme.colors.foregroundMuted} />
+      <Text numberOfLines={1} style={[staticStyles.archiveListItemText, text.tab]}>
+        {workspace.title?.trim() || workspace.name}
+      </Text>
+      {workspace.branch ? (
+        <Text numberOfLines={1} style={[staticStyles.archiveBranch, text.smMuted]}>
+          {workspace.branch}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function ArchiveDoneWorkspacesModal({
+  target,
+  activeWorkspaceKey,
+  showBackgroundWorkspaces,
+  onClose,
+}: {
+  target: { ref: ProjectRef; name: string };
+  activeWorkspaceKey: string | null;
+  showBackgroundWorkspaces: boolean;
+  onClose: () => void;
+}) {
+  const { theme, text, t } = useSidebarContext();
+  const paseo = usePaseo();
+  const toast = useToast();
+  const doneWorkspaces = useArchivableDoneWorkspaces(
+    target.ref.key,
+    activeWorkspaceKey,
+    showBackgroundWorkspaces,
+  );
+
+  const bulkArchiveMutation = useMutation({
+    mutationFn: async (refs: readonly WorkspaceRef[]) => {
+      const results = await Promise.allSettled(
+        refs.map((ref) => archiveWorkspace(() => paseo.workspaces.ref(ref).archive())),
+      );
+      let succeeded = 0;
+      let firstError: string | null = null;
+      for (const result of results) {
+        if (result.status === "fulfilled") succeeded += 1;
+        else if (!firstError) firstError = formatError(result.reason);
+      }
+      return { succeeded, total: refs.length, firstError };
+    },
+    onSuccess: ({ succeeded, total, firstError }) => {
+      if (firstError) {
+        toast.error(t("modals.archivedDonePartialError", { succeeded, total, error: firstError }));
+      } else if (succeeded > 0) {
+        toast.show(t("modals.archivedDoneToast", { count: succeeded }), { variant: "success" });
+      }
+      onClose();
+    },
+    onError: (error) => toast.error(formatError(error)),
+  });
+
+  const count = doneWorkspaces.length;
+
+  return (
+    <ModalShell
+      title={t("modals.archiveDoneTitle")}
+      icon="Archive"
+      iconColor={theme.colors.statusDanger}
+      dismissible={!bulkArchiveMutation.isPending}
+      onClose={onClose}
+    >
+      <Text style={text.base}>
+        {count > 0
+          ? t("modals.archiveDoneSummary", { count, project: target.name })
+          : t("modals.archiveDoneEmpty")}
+      </Text>
+      <Text style={[staticStyles.smallHint, text.smMuted]}>{t("modals.archiveDoneExclusions")}</Text>
+
+      {count > 0 ? (
+        <ScrollView
+          bounces={false}
+          style={[
+            staticStyles.archiveList,
+            { borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 },
+          ]}
+          contentContainerStyle={staticStyles.archiveListContent}
+        >
+          {doneWorkspaces.map((ref) => (
+            <ArchiveDoneWorkspaceItem key={ref.key} reference={ref} />
+          ))}
+        </ScrollView>
+      ) : null}
+
+      <View style={staticStyles.actionsRow}>
+        <ModalButton label={t("modals.cancel")} disabled={bulkArchiveMutation.isPending} onPress={onClose} />
+        {count > 0 ? (
+          <ModalButton
+            variant="danger"
+            label={
+              bulkArchiveMutation.isPending
+                ? t("menus.archiving")
+                : t("modals.archiveDoneButton", { count })
+            }
+            disabled={bulkArchiveMutation.isPending}
+            onPress={() => bulkArchiveMutation.mutate(doneWorkspaces)}
+          />
         ) : null}
-      </Modal.Content>
-    </Modal>
+      </View>
+    </ModalShell>
   );
 }

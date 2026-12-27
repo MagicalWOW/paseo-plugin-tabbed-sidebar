@@ -1,0 +1,207 @@
+import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
+import type { ProjectRef, WorkspaceRef } from "@getpaseo/plugin/client";
+import {
+  NO_PROJECT_SECTION_KEY,
+  resolveAssignedTabIdFromSet,
+  sortByCustomOrder,
+  UNASSIGNED_TAB_ID,
+} from "../shared/settings";
+
+export interface ArchivableWorkspaceCandidate {
+  readonly ref: WorkspaceRef;
+  readonly project: ProjectRef | null | undefined;
+  readonly archivingAt: string | null;
+  readonly background: boolean;
+  readonly pinnedAt: string | null;
+  readonly indicator: WorkspaceIndicator;
+  readonly title: string | null;
+  readonly name: string;
+  readonly branch: string | null;
+}
+
+export interface AttentionWorkspaceCandidate {
+  readonly ref: WorkspaceRef;
+  readonly project: ProjectRef | null | undefined;
+  readonly archivingAt: string | null;
+  readonly background: boolean;
+  readonly indicator: WorkspaceIndicator;
+  readonly lastPromptAt: string | null;
+  readonly createdAt: string | null;
+}
+
+export const ATTENTION_PRIORITY: Partial<Record<WorkspaceIndicator, number>> = {
+  failed: 3,
+  needs_input: 2,
+  attention: 1,
+};
+
+export function isStandaloneWorkspace(
+  workspace: Pick<PluginWorkspaceSnapshot, "project">,
+  knownProjectKeys: ReadonlySet<string>,
+): boolean {
+  const projectKey = workspace.project?.key;
+  return !projectKey || !knownProjectKeys.has(projectKey);
+}
+
+export function resolveWorkspaceLocation(
+  workspace: Pick<PluginWorkspaceSnapshot, "project">,
+  knownProjectKeys: ReadonlySet<string>,
+  assignments: Readonly<Record<string, string>>,
+  validTabIds: ReadonlySet<string>,
+): { tabId: string; sectionKey: string } {
+  if (isStandaloneWorkspace(workspace, knownProjectKeys)) {
+    return { tabId: UNASSIGNED_TAB_ID, sectionKey: NO_PROJECT_SECTION_KEY };
+  }
+  const projectKey = workspace.project.key;
+  return {
+    tabId: resolveAssignedTabIdFromSet(projectKey, assignments, validTabIds),
+    sectionKey: projectKey,
+  };
+}
+
+export function selectArchivableDoneWorkspaces<T extends ArchivableWorkspaceCandidate>(
+  workspaces: readonly T[],
+  options: {
+    projectKey: string;
+    activeWorkspaceKey: string | null;
+    showBackgroundWorkspaces: boolean;
+  },
+): T[] {
+  const { projectKey, activeWorkspaceKey, showBackgroundWorkspaces } = options;
+  return workspaces.filter(
+    (item) =>
+      item.project?.key === projectKey &&
+      !item.archivingAt &&
+      (showBackgroundWorkspaces || !item.background) &&
+      item.indicator === "done" &&
+      !item.pinnedAt &&
+      (!activeWorkspaceKey || item.ref.key !== activeWorkspaceKey),
+  );
+}
+
+export function selectNextAttentionWorkspace<T extends AttentionWorkspaceCandidate>(
+  workspaces: readonly T[],
+  options: {
+    activeWorkspaceKey: string | null;
+    showBackgroundWorkspaces: boolean;
+  },
+): T | null {
+  const { activeWorkspaceKey, showBackgroundWorkspaces } = options;
+  const candidates = workspaces.filter(
+    (item) =>
+      !item.archivingAt &&
+      (showBackgroundWorkspaces || !item.background) &&
+      (ATTENTION_PRIORITY[item.indicator] ?? 0) > 0,
+  );
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const priorityDiff =
+      (ATTENTION_PRIORITY[b.indicator] ?? 0) - (ATTENTION_PRIORITY[a.indicator] ?? 0);
+    if (priorityDiff !== 0) return priorityDiff;
+    const aTime = a.lastPromptAt ?? a.createdAt ?? "";
+    const bTime = b.lastPromptAt ?? b.createdAt ?? "";
+    if (aTime !== bTime) return aTime < bTime ? 1 : -1;
+    return a.ref.key.localeCompare(b.ref.key);
+  });
+
+  if (activeWorkspaceKey && candidates.length > 1) {
+    const currentIndex = candidates.findIndex((item) => item.ref.key === activeWorkspaceKey);
+    if (currentIndex !== -1) return candidates[(currentIndex + 1) % candidates.length] ?? null;
+  }
+  return candidates[0] ?? null;
+}
+
+export function getVisibleTabIds(options: {
+  tabs: readonly { id: string }[];
+  showUnassigned: boolean;
+}): string[] {
+  const ids = options.tabs.map((tab) => tab.id);
+  return options.showUnassigned ? [UNASSIGNED_TAB_ID, ...ids] : ids;
+}
+
+export function cycleVisibleTabId(
+  visibleTabIds: readonly string[],
+  activeTabId: string,
+  delta: -1 | 1,
+): string | null {
+  if (visibleTabIds.length === 0) return null;
+  const currentIndex = visibleTabIds.indexOf(activeTabId);
+  if (currentIndex === -1) return visibleTabIds[0] ?? null;
+  return visibleTabIds[(currentIndex + delta + visibleTabIds.length) % visibleTabIds.length] ?? null;
+}
+
+export function groupProjectsByHost(
+  projects: readonly ProjectRef[],
+  hostLabels: ReadonlyMap<string, string>,
+  hostOrder: readonly string[],
+): { hostId: string; label: string; projects: ProjectRef[] }[] {
+  const byHost = new Map<string, ProjectRef[]>();
+  for (const project of projects) {
+    const list = byHost.get(project.hostId);
+    if (list) list.push(project);
+    else byHost.set(project.hostId, [project]);
+  }
+
+  const groups = Array.from(byHost.entries(), ([hostId, list]) => ({
+    hostId,
+    label: hostLabels.get(hostId) || hostId,
+    projects: list,
+  }));
+
+  return sortByCustomOrder(groups, (group) => group.hostId, hostOrder, (a, b) =>
+    a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
+  );
+}
+
+export function shouldAutoFollowWorkspace(input: {
+  hostSettingsStatus: string;
+  deviceSettingsStatus: string;
+  followActiveWorkspace: boolean;
+  activeWorkspaceKey: string | null;
+  lastFollowedWorkspaceKey: string | null;
+  hasLocation: boolean;
+}): boolean {
+  if (input.hostSettingsStatus !== "ready") return false;
+  if (input.deviceSettingsStatus === "loading") return false;
+  if (!input.followActiveWorkspace) return false;
+  if (!input.activeWorkspaceKey || !input.hasLocation) return false;
+  return input.lastFollowedWorkspaceKey !== input.activeWorkspaceKey;
+}
+
+export function getProjectReorderGroupKeys(options: {
+  projectKey: string;
+  activeProjects: readonly ProjectRef[];
+  groupedProjects: readonly { hostId: string; projects: readonly ProjectRef[] }[] | null;
+}): string[] {
+  if (options.groupedProjects) {
+    const group = options.groupedProjects.find((g) =>
+      g.projects.some((p) => p.key === options.projectKey),
+    );
+    return group ? group.projects.map((p) => p.key) : [];
+  }
+  return options.activeProjects.map((p) => p.key);
+}
+
+export function applyScopedProjectOrder(options: {
+  allTabProjectKeys: readonly string[];
+  scopedGroupKeys: readonly string[];
+  reorderedGroupKeys: readonly string[];
+}): string[] {
+  if (options.scopedGroupKeys.length === options.allTabProjectKeys.length) {
+    return [...options.reorderedGroupKeys];
+  }
+  const groupSet = new Set(options.scopedGroupKeys);
+  let nextIdx = 0;
+  return options.allTabProjectKeys.map((key) =>
+    groupSet.has(key) ? (options.reorderedGroupKeys[nextIdx++] ?? key) : key,
+  );
+}
+
+export function shouldShowEmptyState(input: {
+  activeProjectCount: number;
+  showNoProjectSection: boolean;
+  pinnedCount: number;
+}): boolean {
+  return input.activeProjectCount === 0 && !input.showNoProjectSection && input.pinnedCount === 0;
+}

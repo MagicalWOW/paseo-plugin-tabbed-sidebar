@@ -1,12 +1,15 @@
-import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { UNASSIGNED_TAB_ID, type WorkspaceTab } from "../shared/settings";
+import { type TabColorKey, UNASSIGNED_TAB_ID, type WorkspaceTab } from "../shared/settings";
+import { useSidebarContext } from "./sidebar-ui";
+import { resolveTabColorHex, withHexAlpha } from "./theme-metrics";
 import {
   attachWebContextMenu,
   attachWebDraggable,
   attachWebTabDropTarget,
+  attachWebTooltip,
+  combineCleanups,
   type DropEdge,
   isWebDragActiveOrRecent,
 } from "./web";
@@ -19,54 +22,16 @@ const staticStyles = StyleSheet.create({
     alignItems: "center",
     borderBottomWidth: 1,
     paddingVertical: 6,
-    paddingLeft: 8,
-    paddingRight: 8,
+    paddingHorizontal: 8,
     gap: 4,
   },
-  scroll: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingRight: 4,
-  },
-  addWrap: {
-    paddingLeft: 4,
-    borderLeftWidth: 1,
-  },
-  addButton: {
-    borderRadius: 7,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  addButtonCompact: {
-    width: 34,
-    height: 34,
-  },
-  addButtonDefault: {
-    width: 28,
-    height: 28,
-  },
-  pillWrapper: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  pillDragging: {
-    opacity: 0.45,
-  },
-  edgeBar: {
-    width: 2,
-    borderRadius: 1,
-    marginHorizontal: 1,
-  },
-  edgeBarCompact: {
-    height: 22,
-  },
-  edgeBarDefault: {
-    height: 18,
-  },
+  scroll: { flex: 1 },
+  scrollContent: { flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 4 },
+  addWrap: { paddingLeft: 4, borderLeftWidth: 1 },
+  addButton: { borderRadius: 7, alignItems: "center", justifyContent: "center" },
+  pillWrapper: { flexDirection: "row", alignItems: "center" },
+  pillDragging: { opacity: 0.45 },
+  edgeBar: { width: 2, borderRadius: 1, marginHorizontal: 1 },
   pill: {
     flexDirection: "row",
     alignItems: "center",
@@ -75,91 +40,61 @@ const staticStyles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
   },
-  pillCompact: {
-    height: 34,
-  },
-  pillDefault: {
-    height: 28,
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  label: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  labelActive: {
-    fontWeight: "600",
-  },
-  labelInactive: {
-    fontWeight: "500",
-  },
-  count: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  manageButton: {
-    marginLeft: 1,
-    padding: 1,
-  },
+  pillCompactMode: { gap: 4, paddingHorizontal: 7 },
+  colorBar: { width: 3, height: 12, borderRadius: 1.5 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  labelActive: { fontWeight: "600" },
+  labelInactive: { fontWeight: "500" },
+  labelCompactFallback: { maxWidth: 64 },
+  manageButton: { marginLeft: 1, padding: 1 },
 });
-
-interface TabPillProps {
-  id: string;
-  label: string;
-  count?: number;
-  active: boolean;
-  isCustom: boolean;
-  compact: boolean;
-  activityTone: TabActivityTone;
-  theme: PluginSidebarViewProps["theme"];
-  onSelect: (tabId: string) => void;
-  onManage?: (tabId: string) => void;
-  onDragStart?: () => void;
-  onDropProject: (projectKey: string, tabId: string) => void;
-  onReorderTab: (draggedTabId: string, targetTabId: string, edge: DropEdge) => void;
-}
 
 const TabPill = memo(function TabPill({
   id,
   label,
+  icon,
+  emoji,
+  color,
   count,
   active,
   isCustom,
-  compact,
+  compactTabs,
   activityTone,
-  theme,
   onSelect,
   onManage,
-  onDragStart,
   onDropProject,
   onReorderTab,
-}: TabPillProps) {
+}: {
+  id: string;
+  label: string;
+  icon?: string;
+  emoji?: string;
+  color?: TabColorKey;
+  count?: number;
+  active: boolean;
+  isCustom: boolean;
+  compactTabs: boolean;
+  activityTone: TabActivityTone;
+  onSelect: (tabId: string) => void;
+  onManage?: (tabId: string) => void;
+  onDropProject: (projectKey: string, tabId: string) => void;
+  onReorderTab: (draggedTabId: string, targetTabId: string, edge: DropEdge) => void;
+}) {
+  const { theme, compact, metrics, text, t, onDragStart } = useSidebarContext();
   const pillRef = useRef<View>(null);
   const [isProjectOver, setIsProjectOver] = useState(false);
   const [tabReorderEdge, setTabReorderEdge] = useState<DropEdge | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
-  const callbacksRef = useRef({
-    onDragStart,
-    onDropProject,
-    onManage,
-    onReorderTab,
-  });
-  callbacksRef.current = {
-    onDragStart,
-    onDropProject,
-    onManage,
-    onReorderTab,
-  };
+  const callbacksRef = useRef({ onDragStart, onDropProject, onManage, onReorderTab });
+  callbacksRef.current = { onDragStart, onDropProject, onManage, onReorderTab };
 
   const hasManage = Boolean(onManage);
+  const tooltipText =
+    compactTabs || !isCustom ? (typeof count === "number" ? `${label} (${count})` : label) : null;
 
   useEffect(() => {
-    const cleanups: (() => void)[] = [];
-    cleanups.push(
+    const cleanups = [
       attachWebTabDropTarget(pillRef.current, {
         tabId: id,
         isCustom,
@@ -168,8 +103,7 @@ const TabPill = memo(function TabPill({
         onDropProject: (projectKey) => callbacksRef.current.onDropProject(projectKey, id),
         onDropTab: (draggedTabId, edge) => callbacksRef.current.onReorderTab(draggedTabId, id, edge),
       }),
-    );
-
+    ];
     if (isCustom) {
       cleanups.push(
         attachWebDraggable(
@@ -178,7 +112,7 @@ const TabPill = memo(function TabPill({
           {
             onDragStart: () => {
               setIsDragging(true);
-              callbacksRef.current.onDragStart?.();
+              callbacksRef.current.onDragStart();
             },
             onDragEnd: () => setIsDragging(false),
           },
@@ -190,74 +124,105 @@ const TabPill = memo(function TabPill({
         );
       }
     }
-
-    return () => {
-      for (const cleanup of cleanups) cleanup();
-    };
+    return combineCleanups(...cleanups);
   }, [hasManage, id, isCustom]);
 
-  const dotColor = useMemo(() => {
-    if (activityTone === "danger") return theme.colors.statusDanger;
-    if (activityTone === "warning") return theme.colors.statusWarning;
-    if (activityTone === "running") return theme.colors.accent;
-    return null;
-  }, [activityTone, theme.colors]);
+  useEffect(() => attachWebTooltip(pillRef.current, tooltipText), [tooltipText]);
+
+  const dotColor =
+    activityTone === "danger"
+      ? theme.colors.statusDanger
+      : activityTone === "warning"
+        ? theme.colors.statusWarning
+        : activityTone === "running"
+          ? theme.colors.accent
+          : null;
+
+  const accentHex = resolveTabColorHex(color);
+  const effectiveIcon = icon ?? (!isCustom && compactTabs ? "Inbox" : undefined);
+  const showLabel = !compactTabs || (!emoji && !effectiveIcon);
+
+  const edgeBar = (
+    <View
+      style={[
+        staticStyles.edgeBar,
+        { height: compact ? 22 : 18, backgroundColor: theme.colors.accent },
+      ]}
+    />
+  );
 
   return (
-    <View ref={pillRef} style={[staticStyles.pillWrapper, isDragging ? staticStyles.pillDragging : null]}>
-      {tabReorderEdge === "before" ? (
-        <View
-          style={[
-            staticStyles.edgeBar,
-            compact ? staticStyles.edgeBarCompact : staticStyles.edgeBarDefault,
-            { backgroundColor: theme.colors.accent },
-          ]}
-        />
-      ) : null}
+    <View
+      ref={pillRef}
+      style={[staticStyles.pillWrapper, isDragging ? staticStyles.pillDragging : null]}
+    >
+      {tabReorderEdge === "before" ? edgeBar : null}
       <Pressable
         accessibilityRole="tab"
         accessibilityState={{ selected: active }}
         accessibilityLabel={
-          typeof count === "number" ? `${label} tab, ${count} projects` : `${label} tab`
+          typeof count === "number"
+            ? t("sidebar.tabLabelWithCount", { name: label, count })
+            : t("sidebar.tabLabel", { name: label })
         }
         onPress={() => {
-          if (isWebDragActiveOrRecent()) return;
-          onSelect(id);
+          if (!isWebDragActiveOrRecent()) onSelect(id);
         }}
         onLongPress={Platform.OS !== "web" && isCustom && onManage ? () => onManage(id) : undefined}
         style={[
           staticStyles.pill,
-          compact ? staticStyles.pillCompact : staticStyles.pillDefault,
+          compactTabs ? staticStyles.pillCompactMode : null,
           {
+            height: metrics.tabHeight,
             borderColor: isProjectOver
               ? theme.colors.accent
               : active
-                ? theme.colors.border
+                ? accentHex
+                  ? withHexAlpha(accentHex, "99")
+                  : theme.colors.border
                 : "transparent",
-            backgroundColor: isProjectOver || active ? theme.colors.surface2 : "transparent",
+            backgroundColor: isProjectOver
+              ? theme.colors.surface2
+              : active
+                ? accentHex
+                  ? withHexAlpha(accentHex, "1f")
+                  : theme.colors.surface2
+                : "transparent",
           },
         ]}
       >
         {dotColor ? <View style={[staticStyles.dot, { backgroundColor: dotColor }]} /> : null}
-        <Text
-          numberOfLines={1}
-          style={[
-            staticStyles.label,
-            active ? staticStyles.labelActive : staticStyles.labelInactive,
-            {
-              color: active || isProjectOver ? theme.colors.foreground : theme.colors.foregroundMuted,
-            },
-          ]}
-        >
-          {label}
-        </Text>
-        {typeof count === "number" && count > 0 ? (
-          <Text style={[staticStyles.count, { color: theme.colors.foregroundMuted }]}>{count}</Text>
+        {emoji ? (
+          <Text style={text.tab}>{emoji}</Text>
+        ) : effectiveIcon ? (
+          <Icon
+            name={effectiveIcon}
+            size={metrics.smallIconSize + 1}
+            color={
+              accentHex ??
+              (active || isProjectOver ? theme.colors.foreground : theme.colors.foregroundMuted)
+            }
+          />
+        ) : accentHex ? (
+          <View style={[staticStyles.colorBar, { backgroundColor: accentHex }]} />
         ) : null}
+        {showLabel ? (
+          <Text
+            numberOfLines={1}
+            style={[
+              active ? staticStyles.labelActive : staticStyles.labelInactive,
+              compactTabs ? staticStyles.labelCompactFallback : null,
+              active || isProjectOver ? text.tab : text.tabMuted,
+            ]}
+          >
+            {label}
+          </Text>
+        ) : null}
+        {typeof count === "number" && count > 0 ? <Text style={text.smMuted}>{count}</Text> : null}
         {active && isCustom && onManage ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Manage ${label} tab`}
+            accessibilityLabel={t("sidebar.manageTabA11y", { name: label })}
             hitSlop={6}
             onPress={(event) => {
               event.stopPropagation?.();
@@ -265,56 +230,47 @@ const TabPill = memo(function TabPill({
             }}
             style={staticStyles.manageButton}
           >
-            <Icon name="Ellipsis" size={13} color={theme.colors.foregroundMuted} />
+            <Icon name="Ellipsis" size={metrics.smallIconSize} color={theme.colors.foregroundMuted} />
           </Pressable>
         ) : null}
       </Pressable>
-      {tabReorderEdge === "after" ? (
-        <View
-          style={[
-            staticStyles.edgeBar,
-            compact ? staticStyles.edgeBarCompact : staticStyles.edgeBarDefault,
-            { backgroundColor: theme.colors.accent },
-          ]}
-        />
-      ) : null}
+      {tabReorderEdge === "after" ? edgeBar : null}
     </View>
   );
 });
 
 export interface TabBarProps {
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
+  compactTabs: boolean;
   tabs: readonly WorkspaceTab[];
   activeTabId: string;
   unassignedCount: number;
-  isDraggingProject: boolean;
+  showUnassigned: boolean;
   tabActivity: Readonly<Record<string, TabActivityTone>>;
   onSelectTab: (tabId: string) => void;
   onCreateTab: () => void;
   onManageTab: (tabId: string) => void;
-  onDragStart?: () => void;
   onDropProjectOnTab: (projectKey: string, tabId: string) => void;
   onReorderTab: (draggedTabId: string, targetTabId: string, edge: DropEdge) => void;
 }
 
 export const TabBar = memo(function TabBar({
-  theme,
-  compact,
+  compactTabs,
   tabs,
   activeTabId,
   unassignedCount,
-  isDraggingProject,
+  showUnassigned,
   tabActivity,
   onSelectTab,
   onCreateTab,
   onManageTab,
-  onDragStart,
   onDropProjectOnTab,
   onReorderTab,
 }: TabBarProps) {
-  const showUnassigned =
-    unassignedCount > 0 || (isDraggingProject && activeTabId !== UNASSIGNED_TAB_ID);
+  const { theme, metrics, t } = useSidebarContext();
+  const addWrapRef = useRef<View>(null);
+  const addTabLabel = t("sidebar.addTabA11y");
+
+  useEffect(() => attachWebTooltip(addWrapRef.current, addTabLabel), [addTabLabel]);
 
   return (
     <View style={[staticStyles.wrapper, { borderBottomColor: theme.colors.border }]}>
@@ -327,13 +283,12 @@ export const TabBar = memo(function TabBar({
         {showUnassigned ? (
           <TabPill
             id={UNASSIGNED_TAB_ID}
-            label="Unassigned"
+            label={t("sidebar.unassigned")}
             count={unassignedCount > 0 ? unassignedCount : undefined}
             active={activeTabId === UNASSIGNED_TAB_ID}
             isCustom={false}
-            compact={compact}
+            compactTabs={compactTabs}
             activityTone={tabActivity[UNASSIGNED_TAB_ID] ?? null}
-            theme={theme}
             onSelect={onSelectTab}
             onDropProject={onDropProjectOnTab}
             onReorderTab={onReorderTab}
@@ -345,31 +300,29 @@ export const TabBar = memo(function TabBar({
             key={tab.id}
             id={tab.id}
             label={tab.name}
+            icon={tab.icon}
+            emoji={tab.emoji}
+            color={tab.color}
             active={activeTabId === tab.id}
             isCustom
-            compact={compact}
+            compactTabs={compactTabs}
             activityTone={tabActivity[tab.id] ?? null}
-            theme={theme}
             onSelect={onSelectTab}
             onManage={onManageTab}
-            onDragStart={onDragStart}
             onDropProject={onDropProjectOnTab}
             onReorderTab={onReorderTab}
           />
         ))}
       </ScrollView>
 
-      <View style={[staticStyles.addWrap, { borderLeftColor: theme.colors.border }]}>
+      <View ref={addWrapRef} style={[staticStyles.addWrap, { borderLeftColor: theme.colors.border }]}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Add new tab"
+          accessibilityLabel={addTabLabel}
           onPress={onCreateTab}
-          style={[
-            staticStyles.addButton,
-            compact ? staticStyles.addButtonCompact : staticStyles.addButtonDefault,
-          ]}
+          style={[staticStyles.addButton, { width: metrics.tabHeight, height: metrics.tabHeight }]}
         >
-          <Icon name="Plus" size={15} color={theme.colors.foreground} />
+          <Icon name="Plus" size={metrics.iconSize} color={theme.colors.foreground} />
         </Pressable>
       </View>
     </View>

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "author": "Stefanie Hetjens",
-  "description": "Organize Paseo projects across all connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.",
+  "description": "Sort Paseo projects from every connected host into tabs you name, so you switch contexts instead of scrolling one long list.",
   "keywords": [
     "paseo",
     "paseo-plugin",

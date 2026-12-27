@@ -1,14 +1,8 @@
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
-import {
-  type PluginSidebarViewProps,
-  usePaseo,
-  useWorkspace,
-  type WorkspaceRef,
-} from "@getpaseo/plugin/client";
+import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  type GestureResponderEvent,
   Platform,
   Pressable,
   StyleSheet,
@@ -18,127 +12,59 @@ import {
   View,
 } from "react-native";
 import { formatError } from "../shared/errors";
-import { measureAnchor, type MenuAnchor } from "./context-menu";
-import { handleEnterKey } from "./ui-utils";
+import {
+  DropLine,
+  eventAnchor,
+  handleEnterKey,
+  IconActionButton,
+  useSidebarContext,
+  type WorkspaceReorderContext,
+} from "./sidebar-ui";
+import { getRelativeTimeParts } from "./time-utils";
 import {
   attachWebContextMenu,
   attachWebDraggable,
+  attachWebHover,
   attachWebReorderDropTarget,
+  combineCleanups,
   type DropEdge,
   focusWebInputAndSelect,
   isWebDragActiveOrRecent,
 } from "./web";
 
+export type { WorkspaceReorderContext };
+
 const staticStyles = StyleSheet.create({
-  outerDragging: {
-    opacity: 0.45,
-  },
-  dropLine: {
-    height: 2,
-    marginHorizontal: 8,
-    borderRadius: 1,
-  },
+  outerDragging: { opacity: 0.45 },
   row: {
     marginBottom: 2,
     paddingRight: 8,
-    paddingVertical: 8,
     borderRadius: 8,
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 8,
   },
-  rowCompact: {
-    minHeight: 44,
-  },
-  rowDefault: {
-    minHeight: 36,
-  },
-  dotSlot: {
-    width: 16,
-    height: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  dotDone: {
-    opacity: 0.35,
-  },
-  body: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  titleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  title: {
-    flex: 1,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  titleSelected: {
-    fontWeight: "500",
-  },
-  titleDefault: {
-    fontWeight: "400",
-  },
-  metaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  metaItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-  },
-  metaText: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  labelPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-    borderWidth: 1,
-  },
-  labelText: {
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  menuButton: {
-    borderRadius: 6,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  menuButtonCompact: {
-    width: 28,
-    height: 28,
-  },
-  menuButtonDefault: {
-    width: 22,
-    height: 20,
-  },
+  dotSlot: { width: 16, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  dot: { width: 7, height: 7, borderRadius: 3.5 },
+  dotDone: { opacity: 0.35 },
+  body: { flex: 1, minWidth: 0 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  title: { flex: 1 },
+  titleSelected: { fontWeight: "500" },
+  titleDefault: { fontWeight: "400" },
+  activityTime: { flexShrink: 0 },
+  metaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  metaItem: { flexDirection: "row", alignItems: "center", gap: 3, maxWidth: "100%" },
+  labelPill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, borderWidth: 1 },
+  trailingActions: { flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 },
   inlineRenameInput: {
     flex: 1,
     minWidth: 0,
     margin: 0,
     paddingHorizontal: 4,
     paddingVertical: 0,
-    height: 20,
     borderRadius: 4,
     borderWidth: 1,
-    fontSize: 14,
-    lineHeight: 18,
   },
 });
 
@@ -151,6 +77,8 @@ function selectWorkspaceRow(workspace: PluginWorkspaceSnapshot) {
     indicator: workspace.indicator,
     indicatorLabel: workspace.indicatorLabel,
     branch: workspace.branch,
+    projectDisplayName: workspace.projectDisplayName,
+    lastActivityAt: workspace.lastPromptAt ?? workspace.statusEnteredAt ?? workspace.createdAt,
     diffAdditions: workspace.diffStat?.additions ?? 0,
     diffDeletions: workspace.diffStat?.deletions ?? 0,
     label0: workspace.labels[0] ?? null,
@@ -163,15 +91,12 @@ function InlineWorkspaceRenameInput({
   reference,
   initialTitle,
   placeholder,
-  theme,
-  onFinish,
 }: {
   reference: WorkspaceRef;
   initialTitle: string;
   placeholder: string;
-  theme: PluginSidebarViewProps["theme"];
-  onFinish: () => void;
 }) {
+  const { theme, typography, t, onFinishWorkspaceRename } = useSidebarContext();
   const paseo = usePaseo();
   const toast = useToast();
   const inputRef = useRef<TextInput>(null);
@@ -185,11 +110,8 @@ function InlineWorkspaceRenameInput({
     const frame = requestAnimationFrame(() => {
       const input = inputRef.current;
       if (!input) return;
-      if (Platform.OS === "web") {
-        focusWebInputAndSelect(input);
-      } else {
-        input.focus();
-      }
+      if (Platform.OS === "web") focusWebInputAndSelect(input);
+      else input.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, []);
@@ -200,15 +122,11 @@ function InlineWorkspaceRenameInput({
     action();
   }, []);
 
-  const cancel = useCallback(() => {
-    finishOnce(onFinish);
-  }, [finishOnce, onFinish]);
-
   const commit = useCallback(() => {
     finishOnce(() => {
       const trimmed = draftRef.current.trim();
       if (!trimmed || trimmed === initialTitle) {
-        onFinish();
+        onFinishWorkspaceRename();
         return;
       }
       setSaving(true);
@@ -216,37 +134,26 @@ function InlineWorkspaceRenameInput({
         .ref(reference)
         .setTitle(trimmed)
         .then(() => {
-          toast.show("Workspace renamed", { variant: "success" });
-          onFinish();
+          toast.show(t("menus.workspaceRenamed"), { variant: "success" });
+          onFinishWorkspaceRename();
         })
         .catch((error) => {
           toast.error(formatError(error));
-          onFinish();
+          onFinishWorkspaceRename();
         });
     });
-  }, [finishOnce, initialTitle, onFinish, paseo, reference, toast]);
-
-  const handleFocus = useCallback(() => {
-    focusedRef.current = true;
-  }, []);
-
-  const handleBlur = useCallback(() => {
-    // Ignore blur fired before the first focus while the context menu restores focus.
-    if (!focusedRef.current) return;
-    commit();
-  }, [commit]);
+  }, [finishOnce, initialTitle, onFinishWorkspaceRename, paseo, reference, t, toast]);
 
   const handleKeyPress = useCallback(
     (event: TextInputKeyPressEvent) => {
-      const native = event.nativeEvent as { key?: string };
-      if (native.key === "Escape") {
+      if ((event.nativeEvent as { key?: string }).key === "Escape") {
         event.preventDefault?.();
-        cancel();
+        finishOnce(onFinishWorkspaceRename);
         return;
       }
       handleEnterKey(event, commit);
     },
-    [cancel, commit],
+    [commit, finishOnce, onFinishWorkspaceRename],
   );
 
   return (
@@ -254,24 +161,31 @@ function InlineWorkspaceRenameInput({
       ref={inputRef}
       editable={!saving}
       value={draft}
-      onChangeText={(text) => {
-        draftRef.current = text;
-        setDraft(text);
+      onChangeText={(value) => {
+        draftRef.current = value;
+        setDraft(value);
       }}
       placeholder={placeholder}
       placeholderTextColor={theme.colors.foregroundMuted}
       autoCapitalize="none"
       autoCorrect={false}
       spellCheck={false}
-      onFocus={handleFocus}
-      onBlur={handleBlur}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={() => {
+        if (focusedRef.current) commit();
+      }}
       onSubmitEditing={commit}
       onKeyPress={handleKeyPress}
       returnKeyType="done"
-      accessibilityLabel="Rename workspace"
+      accessibilityLabel={t("sidebar.renameWorkspaceA11y")}
       style={[
         staticStyles.inlineRenameInput,
         {
+          height: typography.baseLineHeight,
+          fontSize: typography.base,
+          lineHeight: typography.baseLineHeight - 2,
           borderColor: theme.colors.accent,
           backgroundColor: theme.colors.surface1,
           color: theme.colors.foreground,
@@ -284,98 +198,75 @@ function InlineWorkspaceRenameInput({
 export interface WorkspaceRowProps {
   reference: WorkspaceRef;
   projectKey?: string;
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
   isSelected: boolean;
-  showStatusText: boolean;
-  showBranch: boolean;
-  showDiffStat: boolean;
-  showLabels: boolean;
+  nowMs?: number;
+  showProjectContext?: boolean;
+  hostLabel?: string | null;
   indent?: number;
   draggable?: boolean;
   isRenaming?: boolean;
-  onOpenWorkspace: (reference: WorkspaceRef) => void;
-  onFinishRename?: () => void;
-  onDragStart?: () => void;
-  onOpenMenu: (reference: WorkspaceRef, anchor: MenuAnchor) => void;
+  reorderContext?: WorkspaceReorderContext;
   onReorderWorkspace?: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
 }
 
 export const WorkspaceRow = memo(function WorkspaceRow({
   reference,
   projectKey,
-  theme,
-  compact,
   isSelected,
-  showStatusText,
-  showBranch,
-  showDiffStat,
-  showLabels,
+  nowMs,
+  showProjectContext = false,
+  hostLabel,
   indent = 0,
   draggable = false,
   isRenaming = false,
-  onOpenWorkspace,
-  onFinishRename,
-  onDragStart,
-  onOpenMenu,
+  reorderContext,
   onReorderWorkspace,
 }: WorkspaceRowProps) {
+  const {
+    theme,
+    compact,
+    typography,
+    metrics,
+    text,
+    t,
+    showStatusText,
+    showBranch,
+    showDiffStat,
+    showLabels,
+    showLastActivity,
+    onOpenWorkspace,
+    onDragStart,
+    onOpenWorkspaceMenu,
+    onQuickArchiveWorkspace,
+  } = useSidebarContext();
+
   const workspace = useWorkspace(reference, selectWorkspaceRow);
   const rowRef = useRef<View>(null);
-  const menuButtonRef = useRef<View>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
+  const [isHovered, setIsHovered] = useState(false);
 
-  const callbacksRef = useRef({
-    reference,
-    onDragStart,
-    onOpenMenu,
-    onReorderWorkspace,
-  });
-  callbacksRef.current = {
-    reference,
-    onDragStart,
-    onOpenMenu,
-    onReorderWorkspace,
-  };
+  const callbacksRef = useRef({ reference, reorderContext, onDragStart, onOpenWorkspaceMenu, onReorderWorkspace });
+  callbacksRef.current = { reference, reorderContext, onDragStart, onOpenWorkspaceMenu, onReorderWorkspace };
 
   const canDrag = draggable && !isRenaming && Boolean(projectKey) && Boolean(onReorderWorkspace);
-
-  const handlePress = useCallback(() => {
-    if (isWebDragActiveOrRecent()) return;
-    onOpenWorkspace(reference);
-  }, [onOpenWorkspace, reference]);
-
-  const handleLongPressMenu = useCallback(
-    (event: GestureResponderEvent) => {
-      onOpenMenu(reference, {
-        rect: {
-          x: event.nativeEvent.pageX,
-          y: event.nativeEvent.pageY,
-          width: 0,
-          height: 0,
-        },
-        align: "start",
-        offset: 0,
-      });
-    },
-    [onOpenMenu, reference],
-  );
-
+  const enableDesktopHover = Platform.OS === "web" && !compact && !isRenaming;
   const isVisible = Boolean(workspace && !workspace.isArchiving);
 
   useEffect(() => {
     if (!isVisible) return;
-    const cleanups: (() => void)[] = [];
-    cleanups.push(
-      attachWebContextMenu(rowRef.current, (rect) => {
-        callbacksRef.current.onOpenMenu(callbacksRef.current.reference, {
-          rect,
-          align: "start",
-          offset: 0,
-        });
-      }),
-    );
+    const cleanups = [
+      attachWebContextMenu(rowRef.current, (rect) =>
+        callbacksRef.current.onOpenWorkspaceMenu(
+          callbacksRef.current.reference,
+          { rect, align: "start", offset: 0 },
+          callbacksRef.current.reorderContext,
+        ),
+      ),
+    ];
+
+    if (enableDesktopHover) cleanups.push(attachWebHover(rowRef.current, setIsHovered));
+    else setIsHovered(false);
 
     if (canDrag && projectKey) {
       cleanups.push(
@@ -385,13 +276,11 @@ export const WorkspaceRow = memo(function WorkspaceRow({
           {
             onDragStart: () => {
               setIsDragging(true);
-              callbacksRef.current.onDragStart?.();
+              callbacksRef.current.onDragStart();
             },
             onDragEnd: () => setIsDragging(false),
           },
         ),
-      );
-      cleanups.push(
         attachWebReorderDropTarget(rowRef.current, {
           acceptKind: "workspace",
           selfKey: reference.key,
@@ -404,54 +293,62 @@ export const WorkspaceRow = memo(function WorkspaceRow({
       );
     }
 
-    return () => {
-      for (const cleanup of cleanups) cleanup();
-    };
-  }, [canDrag, isVisible, projectKey, reference.key]);
+    return combineCleanups(...cleanups);
+  }, [canDrag, enableDesktopHover, isVisible, projectKey, reference.key]);
 
-  const dotColor = useMemo(() => {
-    if (!workspace) return theme.colors.foregroundMuted;
-    switch (workspace.indicator) {
-      case "failed":
-        return theme.colors.statusDanger;
-      case "needs_input":
-        return theme.colors.statusWarning;
-      case "running":
-        return theme.colors.accent;
-      case "attention":
-        return theme.colors.statusSuccess;
-      default:
-        return theme.colors.foregroundMuted;
-    }
-  }, [theme.colors, workspace?.indicator]);
+  const formattedActivityTime = useMemo(() => {
+    if (!showLastActivity || !workspace?.lastActivityAt) return null;
+    const parts = getRelativeTimeParts(workspace.lastActivityAt, nowMs ?? Date.now());
+    if (!parts) return null;
+    return parts.unit === "now" ? t("time.now") : t(`time.${parts.unit}`, { count: parts.count });
+  }, [nowMs, showLastActivity, t, workspace?.lastActivityAt]);
 
   if (!workspace || workspace.isArchiving) return null;
 
   const displayTitle = workspace.title?.trim() || workspace.name;
-  const visibleLabels: string[] = [];
-  if (showLabels) {
-    if (workspace.label0 !== null) visibleLabels.push(workspace.label0);
-    if (workspace.label1 !== null) visibleLabels.push(workspace.label1);
-    if (workspace.label2 !== null) visibleLabels.push(workspace.label2);
-  }
+  const showQuickArchive = enableDesktopHover && isHovered;
+  const archiveTooltip = showQuickArchive ? t("sidebar.quickArchiveA11y", { title: displayTitle }) : "";
+
+  const dotColor =
+    workspace.indicator === "failed"
+      ? theme.colors.statusDanger
+      : workspace.indicator === "needs_input"
+        ? theme.colors.statusWarning
+        : workspace.indicator === "running"
+          ? theme.colors.accent
+          : workspace.indicator === "attention"
+            ? theme.colors.statusSuccess
+            : theme.colors.foregroundMuted;
+
+  const visibleLabels = showLabels
+    ? [workspace.label0, workspace.label1, workspace.label2].filter((l): l is string => l !== null)
+    : [];
+  const projectContextLabel = showProjectContext
+    ? workspace.projectDisplayName?.trim() || t("sidebar.noProject")
+    : null;
+  const projectContextText =
+    projectContextLabel && hostLabel ? `${projectContextLabel} · ${hostLabel}` : projectContextLabel;
+
   const hasStatus = showStatusText && Boolean(workspace.indicatorLabel);
   const hasBranch = showBranch && Boolean(workspace.branch);
   const hasDiff = showDiffStat && (workspace.diffAdditions > 0 || workspace.diffDeletions > 0);
-  const hasLabels = visibleLabels.length > 0;
-  const showMeta = hasStatus || hasBranch || hasDiff || hasLabels;
+  const showMeta =
+    Boolean(projectContextText) || hasStatus || hasBranch || hasDiff || visibleLabels.length > 0;
 
   const rowStyle = [
     staticStyles.row,
-    compact ? staticStyles.rowCompact : staticStyles.rowDefault,
     {
+      minHeight: metrics.rowMinHeight,
+      paddingVertical: metrics.rowPaddingVertical,
       paddingLeft: 8 + indent,
       backgroundColor: isSelected ? theme.colors.surface2 : "transparent",
     },
   ];
+  const metaIconSize = Math.max(10, metrics.smallIconSize - 1);
 
   const rowContent = (
     <>
-      <View style={staticStyles.dotSlot}>
+      <View style={[staticStyles.dotSlot, { height: typography.baseLineHeight }]}>
         <View
           style={[
             staticStyles.dot,
@@ -461,15 +358,13 @@ export const WorkspaceRow = memo(function WorkspaceRow({
         />
       </View>
 
-      <View style={staticStyles.body}>
+      <View style={[staticStyles.body, { gap: metrics.bodyGap }]}>
         <View style={staticStyles.titleRow}>
-          {isRenaming && onFinishRename ? (
+          {isRenaming ? (
             <InlineWorkspaceRenameInput
               reference={reference}
               initialTitle={workspace.title ?? workspace.name}
               placeholder={workspace.name}
-              theme={theme}
-              onFinish={onFinishRename}
             />
           ) : (
             <Text
@@ -477,127 +372,109 @@ export const WorkspaceRow = memo(function WorkspaceRow({
               style={[
                 staticStyles.title,
                 isSelected ? staticStyles.titleSelected : staticStyles.titleDefault,
-                { color: theme.colors.foreground },
+                text.base,
               ]}
             >
               {displayTitle}
             </Text>
           )}
+          {formattedActivityTime && !isRenaming ? (
+            <Text numberOfLines={1} style={[staticStyles.activityTime, text.xsMuted]}>
+              {formattedActivityTime}
+            </Text>
+          ) : null}
           {workspace.isPinned ? (
-            <Icon name="Pin" size={12} color={theme.colors.foregroundMuted} />
+            <Icon name="Pin" size={metrics.smallIconSize} color={theme.colors.foregroundMuted} />
           ) : null}
         </View>
 
         {showMeta ? (
           <View style={staticStyles.metaRow}>
-            {hasStatus ? (
-              <Text
-                numberOfLines={1}
-                style={[staticStyles.metaText, { color: theme.colors.foregroundMuted }]}
-              >
-                {workspace.indicatorLabel}
-              </Text>
-            ) : null}
-
-            {hasBranch && workspace.branch ? (
+            {projectContextText ? (
               <View style={staticStyles.metaItem}>
-                <Icon name="GitBranch" size={11} color={theme.colors.foregroundMuted} />
-                <Text
-                  numberOfLines={1}
-                  style={[staticStyles.metaText, { color: theme.colors.foregroundMuted }]}
-                >
-                  {workspace.branch}
-                </Text>
+                <Icon name="Folder" size={metaIconSize} color={theme.colors.foregroundMuted} />
+                <Text numberOfLines={1} style={text.smMuted}>{projectContextText}</Text>
               </View>
             ) : null}
-
+            {hasStatus ? (
+              <Text numberOfLines={1} style={text.smMuted}>{workspace.indicatorLabel}</Text>
+            ) : null}
+            {hasBranch && workspace.branch ? (
+              <View style={staticStyles.metaItem}>
+                <Icon name="GitBranch" size={metaIconSize} color={theme.colors.foregroundMuted} />
+                <Text numberOfLines={1} style={text.smMuted}>{workspace.branch}</Text>
+              </View>
+            ) : null}
             {hasDiff ? (
               <View style={staticStyles.metaItem}>
                 {workspace.diffAdditions > 0 ? (
-                  <Text style={[staticStyles.metaText, { color: theme.colors.statusSuccess }]}>
-                    +{workspace.diffAdditions}
-                  </Text>
+                  <Text style={text.smSuccess}>+{workspace.diffAdditions}</Text>
                 ) : null}
                 {workspace.diffDeletions > 0 ? (
-                  <Text style={[staticStyles.metaText, { color: theme.colors.statusDanger }]}>
-                    -{workspace.diffDeletions}
-                  </Text>
+                  <Text style={text.smDanger}>-{workspace.diffDeletions}</Text>
                 ) : null}
               </View>
             ) : null}
-
-            {hasLabels
-              ? visibleLabels.map((label) => (
-                  <View
-                    key={label}
-                    style={[
-                      staticStyles.labelPill,
-                      {
-                        backgroundColor: theme.colors.surface1,
-                        borderColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[staticStyles.labelText, { color: theme.colors.foregroundMuted }]}
-                    >
-                      {label}
-                    </Text>
-                  </View>
-                ))
-              : null}
+            {visibleLabels.map((label) => (
+              <View
+                key={label}
+                style={[
+                  staticStyles.labelPill,
+                  { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
+                ]}
+              >
+                <Text numberOfLines={1} style={text.xsMuted}>{label}</Text>
+              </View>
+            ))}
           </View>
         ) : null}
       </View>
 
-      <View ref={menuButtonRef} collapsable={false}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Menu for ${displayTitle}`}
-          hitSlop={4}
-          onPress={(event) => {
-            event.stopPropagation?.();
-            void measureAnchor(menuButtonRef.current, event).then((rect) => {
-              onOpenMenu(reference, { rect, align: "end", offset: 4 });
-            });
-          }}
-          style={(state) => {
-            const hovered = (state as { pressed: boolean; hovered?: boolean }).hovered;
-            return [
-              staticStyles.menuButton,
-              compact ? staticStyles.menuButtonCompact : staticStyles.menuButtonDefault,
-              state.pressed || hovered ? { backgroundColor: theme.colors.surface2 } : null,
-            ];
-          }}
-        >
-          <Icon name="MoreVertical" size={14} color={theme.colors.foregroundMuted} />
-        </Pressable>
+      <View style={staticStyles.trailingActions}>
+        {showQuickArchive ? (
+          <IconActionButton
+            icon="Archive"
+            iconSize={metrics.smallIconSize}
+            accessibilityLabel={archiveTooltip}
+            tooltip={archiveTooltip}
+            onPress={() => onQuickArchiveWorkspace(reference, displayTitle)}
+          />
+        ) : null}
+        <IconActionButton
+          icon="MoreVertical"
+          iconSize={metrics.iconSize}
+          accessibilityLabel={t("sidebar.workspaceMenuA11y", { title: displayTitle })}
+          onPressAnchor={(rect) =>
+            onOpenWorkspaceMenu(reference, { rect, align: "end", offset: 4 }, reorderContext)
+          }
+        />
       </View>
     </>
   );
 
   return (
     <View ref={rowRef} style={isDragging ? staticStyles.outerDragging : undefined}>
-      {dropEdge === "before" ? (
-        <View style={[staticStyles.dropLine, { backgroundColor: theme.colors.accent }]} />
-      ) : null}
+      {dropEdge === "before" ? <DropLine color={theme.colors.accent} /> : null}
       {isRenaming ? (
         <View style={rowStyle}>{rowContent}</View>
       ) : (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open workspace ${displayTitle}`}
-          onPress={handlePress}
-          onLongPress={Platform.OS === "web" ? undefined : handleLongPressMenu}
+          accessibilityLabel={t("sidebar.openWorkspaceA11y", { title: displayTitle })}
+          onPress={() => {
+            if (!isWebDragActiveOrRecent()) onOpenWorkspace(reference);
+          }}
+          onLongPress={
+            Platform.OS === "web"
+              ? undefined
+              : (event) => onOpenWorkspaceMenu(reference, eventAnchor(event), reorderContext)
+          }
           style={rowStyle}
         >
           {rowContent}
         </Pressable>
       )}
-      {dropEdge === "after" ? (
-        <View style={[staticStyles.dropLine, { backgroundColor: theme.colors.accent }]} />
-      ) : null}
+      {dropEdge === "after" ? <DropLine color={theme.colors.accent} /> : null}
     </View>
   );
 });

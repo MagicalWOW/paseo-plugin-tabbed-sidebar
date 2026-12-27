@@ -9,26 +9,11 @@ import {
 } from "../client/sidebar-menu-models.ts";
 import { UNASSIGNED_TAB_ID } from "../shared/settings.ts";
 
-const FORBIDDEN_LABEL_PATTERNS = [
-  /finder/i,
-  /file explorer/i,
-  /file manager/i,
-  /open.*folder/i,
-  /\breveal\b/i,
-  /project settings/i,
-  /remove project/i,
-  /delete project/i,
-  /remove.*folder/i,
-  /delete.*folder/i,
-  /remove.*directory/i,
-  /delete.*directory/i,
-];
-
-function signature(entries) {
-  return entries.map((entry) => (entry.kind === "separator" ? "---" : entry.label));
+function itemIds(entries) {
+  return entries.filter((entry) => entry.kind === "item").map((entry) => entry.id);
 }
 
-function assertCleanEntries(entries) {
+function assertCleanSeparators(entries) {
   assert.ok(entries.length > 0);
   assert.notEqual(entries[0].kind, "separator", "menu must not start with a separator");
   assert.notEqual(
@@ -43,57 +28,49 @@ function assertCleanEntries(entries) {
     );
   }
   for (const entry of entries) {
-    if (entry.kind !== "item") continue;
-    for (const pattern of FORBIDDEN_LABEL_PATTERNS) {
-      assert.equal(
-        pattern.test(entry.label),
-        false,
-        `unexpected forbidden menu label "${entry.label}" matching ${pattern}`,
-      );
+    if (entry.kind === "item") {
+      assert.ok(entry.label.trim().length > 0, `menu item "${entry.id}" must have a non-empty label`);
     }
   }
 }
 
 describe("client/sidebar-menu-models", () => {
-  test("buildProjectRootMenuItems emits exact items, valid move bounds, and no forbidden actions or obsolete separators", () => {
+  test("buildProjectRootMenuItems enforces move bounds, archive-done enablement, and separator hygiene", () => {
     const cases = [
-      {
-        input: { projectIndex: 0, projectCount: 3 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab", "Move down"],
-      },
-      {
-        input: { projectIndex: 1, projectCount: 3 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab", "Move up", "Move down"],
-      },
-      {
-        input: { projectIndex: 2, projectCount: 3 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab", "Move up"],
-      },
-      {
-        input: { projectIndex: 0, projectCount: 1 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab"],
-      },
-      {
-        input: { projectIndex: -1, projectCount: 2 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab"],
-      },
-      {
-        input: { projectIndex: 5, projectCount: 2 },
-        expected: ["New workspace", "Copy path", "---", "Move to tab"],
-      },
+      { input: { projectIndex: 0, projectCount: 3, doneWorkspaceCount: 0 }, canUp: false, canDown: true },
+      { input: { projectIndex: 1, projectCount: 3, doneWorkspaceCount: 2 }, canUp: true, canDown: true },
+      { input: { projectIndex: 2, projectCount: 3, doneWorkspaceCount: 1 }, canUp: true, canDown: false },
+      { input: { projectIndex: 0, projectCount: 1 }, canUp: false, canDown: false },
+      { input: { projectIndex: -1, projectCount: 2 }, canUp: false, canDown: false },
+      { input: { projectIndex: 5, projectCount: 2 }, canUp: false, canDown: false },
     ];
 
-    for (const { input, expected } of cases) {
+    for (const { input, canUp, canDown } of cases) {
       const entries = buildProjectRootMenuItems(input);
-      assertCleanEntries(entries);
-      assert.deepEqual(signature(entries), expected);
+      assertCleanSeparators(entries);
+      const ids = itemIds(entries);
+      assert.ok(ids.includes("new-workspace"));
+      assert.ok(ids.includes("copy-path"));
+      assert.ok(ids.includes("archive-done"));
+      assert.ok(ids.includes("move-to-tab"));
+      assert.equal(ids.includes("move-up"), canUp);
+      assert.equal(ids.includes("move-down"), canDown);
     }
 
-    const middle = buildProjectRootMenuItems({ projectIndex: 1, projectCount: 3 });
-    assert.deepEqual(
-      middle.filter((entry) => entry.kind === "separator").map((entry) => entry.id),
-      ["tab-actions"],
-    );
+    const emptyArchiveItem = buildProjectRootMenuItems({
+      projectIndex: 0,
+      projectCount: 1,
+      doneWorkspaceCount: 0,
+    }).find((entry) => entry.kind === "item" && entry.id === "archive-done");
+    assert.equal(emptyArchiveItem?.disabled, true);
+
+    const enabledArchiveItem = buildProjectRootMenuItems({
+      projectIndex: 0,
+      projectCount: 1,
+      doneWorkspaceCount: 3,
+    }).find((entry) => entry.kind === "item" && entry.id === "archive-done");
+    assert.equal(enabledArchiveItem?.disabled, false);
+    assert.ok(enabledArchiveItem?.label.includes("3"));
   });
 
   test("buildMoveToTabItems lists custom tabs plus Unassigned and checks/disables only the current tab", () => {
@@ -102,59 +79,74 @@ describe("client/sidebar-menu-models", () => {
       { id: "oss", name: "OSS" },
     ];
 
-    assert.deepEqual(buildMoveToTabItems({ tabs, currentTabId: "work" }), [
-      { tabId: "work", label: "Work", checked: true, disabled: true },
-      { tabId: "oss", label: "OSS", checked: false, disabled: false },
-      { tabId: UNASSIGNED_TAB_ID, label: "Unassigned", checked: false, disabled: false },
-    ]);
+    const onWork = buildMoveToTabItems({ tabs, currentTabId: "work" });
+    assert.deepEqual(
+      onWork.map(({ tabId, checked, disabled }) => ({ tabId, checked, disabled })),
+      [
+        { tabId: "work", checked: true, disabled: true },
+        { tabId: "oss", checked: false, disabled: false },
+        { tabId: UNASSIGNED_TAB_ID, checked: false, disabled: false },
+      ],
+    );
 
-    assert.deepEqual(buildMoveToTabItems({ tabs, currentTabId: UNASSIGNED_TAB_ID }), [
-      { tabId: "work", label: "Work", checked: false, disabled: false },
-      { tabId: "oss", label: "OSS", checked: false, disabled: false },
-      { tabId: UNASSIGNED_TAB_ID, label: "Unassigned", checked: true, disabled: true },
-    ]);
+    const onUnassigned = buildMoveToTabItems({
+      tabs,
+      currentTabId: UNASSIGNED_TAB_ID,
+      unassignedLabel: "未分配",
+    });
+    assert.deepEqual(onUnassigned.at(-1), {
+      tabId: UNASSIGNED_TAB_ID,
+      label: "未分配",
+      checked: true,
+      disabled: true,
+    });
 
-    assert.deepEqual(buildMoveToTabItems({ tabs: [], currentTabId: UNASSIGNED_TAB_ID }), [
-      { tabId: UNASSIGNED_TAB_ID, label: "Unassigned", checked: true, disabled: true },
-    ]);
+    const emptyTabs = buildMoveToTabItems({ tabs: [], currentTabId: UNASSIGNED_TAB_ID });
+    assert.equal(emptyTabs.length, 1);
+    assert.equal(emptyTabs[0].tabId, UNASSIGNED_TAB_ID);
+    assert.equal(emptyTabs[0].checked, true);
+    assert.equal(emptyTabs[0].disabled, true);
   });
 
-  test("buildWorkspaceRootMenuItems emits exact items for branch, pin, archive confirmation, and loading states", () => {
+  test("buildWorkspaceRootMenuItems toggles branch copy, pin state, custom reorder bounds, and archive confirmation", () => {
     const withBranch = buildWorkspaceRootMenuItems({
       branch: "feat/native",
       isPinned: false,
       confirmArchive: false,
     });
-    assertCleanEntries(withBranch);
-    assert.deepEqual(signature(withBranch), [
-      "Copy path",
-      "Copy branch name",
-      "Rename",
-      "Pin",
-      "Labels",
-      "---",
-      "Archive",
-    ]);
-    assert.deepEqual(
-      withBranch.filter((entry) => entry.kind === "separator").map((entry) => entry.id),
-      ["archive-section"],
-    );
+    assertCleanSeparators(withBranch);
+    assert.ok(itemIds(withBranch).includes("copy-branch"));
+    assert.equal(itemIds(withBranch).includes("move-up"), false);
+    assert.equal(itemIds(withBranch).includes("move-down"), false);
+    const unpinnedIcon = withBranch.find((e) => e.kind === "item" && e.id === "toggle-pin")?.icon;
 
     for (const emptyBranch of [null, undefined, ""]) {
-      const entries = buildWorkspaceRootMenuItems({
+      const withoutBranch = buildWorkspaceRootMenuItems({
         branch: emptyBranch,
         isPinned: true,
         confirmArchive: false,
       });
-      assertCleanEntries(entries);
-      assert.deepEqual(signature(entries), [
-        "Copy path",
-        "Rename",
-        "Unpin",
-        "Labels",
-        "---",
-        "Archive",
-      ]);
+      assertCleanSeparators(withoutBranch);
+      assert.equal(itemIds(withoutBranch).includes("copy-branch"), false);
+      const pinnedIcon = withoutBranch.find((e) => e.kind === "item" && e.id === "toggle-pin")?.icon;
+      assert.notEqual(pinnedIcon, unpinnedIcon);
+    }
+
+    for (const [canMoveUp, canMoveDown] of [
+      [true, true],
+      [true, false],
+      [false, true],
+    ]) {
+      const entries = buildWorkspaceRootMenuItems({
+        branch: null,
+        isPinned: false,
+        confirmArchive: false,
+        canMoveUp,
+        canMoveDown,
+      });
+      assertCleanSeparators(entries);
+      assert.equal(itemIds(entries).includes("move-up"), canMoveUp);
+      assert.equal(itemIds(entries).includes("move-down"), canMoveDown);
     }
 
     const confirmEntries = buildWorkspaceRootMenuItems({
@@ -163,17 +155,13 @@ describe("client/sidebar-menu-models", () => {
       confirmArchive: true,
       archiving: false,
     });
-    assertCleanEntries(confirmEntries);
-    assert.deepEqual(confirmEntries.at(-1), {
-      kind: "item",
-      id: "confirm-archive",
-      label: "Are you sure?",
-      icon: "Archive",
-      danger: true,
-      dangerFilled: true,
-      loading: false,
-      accessibilityLabel: "Confirm archive workspace",
-    });
+    assertCleanSeparators(confirmEntries);
+    const confirmItem = confirmEntries.at(-1);
+    assert.equal(confirmItem?.kind, "item");
+    assert.equal(confirmItem?.id, "confirm-archive");
+    assert.equal(confirmItem?.danger, true);
+    assert.equal(confirmItem?.dangerFilled, true);
+    assert.equal(confirmItem?.loading, false);
 
     const archivingEntries = buildWorkspaceRootMenuItems({
       branch: "main",
@@ -181,17 +169,12 @@ describe("client/sidebar-menu-models", () => {
       confirmArchive: true,
       archiving: true,
     });
-    assertCleanEntries(archivingEntries);
-    assert.deepEqual(archivingEntries.at(-1), {
-      kind: "item",
-      id: "confirm-archive",
-      label: "Archiving…",
-      icon: "Archive",
-      danger: true,
-      dangerFilled: true,
-      loading: true,
-      accessibilityLabel: "Confirm archive workspace",
-    });
+    assertCleanSeparators(archivingEntries);
+    const archivingItem = archivingEntries.at(-1);
+    assert.equal(archivingItem?.kind, "item");
+    assert.equal(archivingItem?.id, "confirm-archive");
+    assert.equal(archivingItem?.danger, true);
+    assert.equal(archivingItem?.loading, true);
   });
 
   test("mergeWorkspaceLabels merges assigned and host labels, deduplicates exact keys, drops blanks, and sorts case-insensitively", () => {

@@ -1,12 +1,24 @@
 {
   "id": "tabbed-workspaces",
   "name": "Tabbed Workspaces",
-  "description": "Organize Paseo projects across all connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.",
+  "description": "Sort Paseo projects from every connected host into tabs you name, so you switch contexts instead of scrolling one long list.",
+  "icon": "assets/icon.png",
   "media": [
-    "assets/screenshot-en.png",
-    "assets/demo.gif"
+    "assets/thumbnail.png",
+    "assets/setup.png",
+    "assets/demo.mp4",
+    "assets/showcase-workspace.png",
+    "assets/showcase-drag-menus.png",
+    "assets/showcase-customize.png",
+    "assets/showcase-mobile.png"
   ],
   "requirements": {
     "paseo": ">=0.21.0"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "标签页工作区",
+      "description": "将所有已连接主机上的 Paseo 项目分到你命名的标签页中，切换上下文时不必再滚动一长串列表。"
+    }
   }
 }
