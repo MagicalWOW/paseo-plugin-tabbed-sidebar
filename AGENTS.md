@@ -1,6 +1,6 @@
 # Tabbed Workspaces
 
-Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via GitHub that organizes projects across connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.
+Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via npm and GitHub that organizes projects across connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.
 
 ## Directory layout
 
@@ -19,8 +19,9 @@ Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via GitHub that or
 ## Distribution and license
 
 - Licensed under MIT (`LICENSE`, `"license": "MIT"` in `package.json`).
-- Distributed through GitHub installation only (`paseo plugin add git:MagicalWOW/paseo-plugin-tabbed-sidebar`), not npm.
-- Keep `"private": true` in `package.json` to prevent accidental npm publication. No npm publishing workflow or npm credentials are used.
+- Publish `@magicalwow/paseo-tabbed-workspaces` publicly on npm. Keep the Git installation available.
+- Configure the GitHub `npm-release` environment with required reviewers and deployment limited to `v*` tags before publishing. On npm, authorize `MagicalWOW/paseo-plugin-tabbed-sidebar`, workflow `release.yml`, environment `npm-release` as the trusted publisher. Never store npm tokens.
+- The release workflow publishes with OIDC and provenance only when a stable GitHub Release is published. Confirm the tag matches the checked commit before approving deployment.
 
 ## Paseo plugin runtime boundaries
 
@@ -32,7 +33,7 @@ Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via GitHub that or
 
 ## Verification and workflow
 
-Local `./bin/check` paired with `.githooks/pre-push` commit-stamp verification is the sole verification gate. There is no GitHub Actions CI.
+Local `./bin/check` paired with `.githooks/pre-push` commit-stamp verification is the sole verification gate. GitHub Actions handles publishing only. Keep push and pull request workflows disabled.
 
 Enable tracked hooks once per clone or worktree (configured automatically by `paseo.json` `worktree.setup`):
 
@@ -44,7 +45,8 @@ Scripts in `bin/` (portable across Linux and macOS):
 
 - `./bin/check` - checks shell and Node syntax, `CLAUDE.md` symlink, `LICENSE`, JSON files, `npm run audit` (including public-SDK-only, settings-only server, and no-RPC-bridge rules), `npm run typecheck`, `npm run test`, and the offline packaged file list against `package.json` `files`. Stamps the checked `HEAD` commit on a clean working tree so `.githooks/pre-push` allows the push.
 - `./bin/dev [--dry-run] [--status] [--logs] [--id <id>] [--host <url>]` - ensures dependencies are installed, typechecks, and installs or reloads this checkout in Paseo. Refuses to overwrite an installation from a different directory so saved settings stay safe.
-- `./bin/deploy [--dry-run]` - enforces clean pushed `main`, runs `./bin/check`, checks whether tag `v<version>` exists at `HEAD`, and prints the verified GitHub release summary and manual tag/install/submission steps. Never executes arbitrary commands, publishes to npm, or opens pull requests.
+- `./bin/deploy [--dry-run]` - verifies clean, pushed `main`, runs checks and prints install and directory submission instructions. Dry runs skip branch and remote checks.
+- `./bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>` - run on clean, pushed `main` with dependencies cached. Security bumps the patch version. Use `./bin/release 1.0.0` for the first release if already at that version. The script commits any version bump, checks the commit offline, pushes `main` and its annotated tag atomically and creates the GitHub Release. If `gh` fails, publish the existing tag on GitHub. Dry runs preview the version and check the current checkout offline.
 - `./bin/merge [<branch>]` - merges a branch into `main` locally under a portable lock (`flock` when available, atomic `mkdir` fallback on macOS), runs `./bin/check` on the merged `main`, pushes `origin main`, and deletes the merged branch.
 
 Hooks in `.githooks/`:
@@ -56,5 +58,6 @@ Hooks in `.githooks/`:
 
 - Keep `OVERVIEW.md` (and any `OVERVIEW.<locale>.md` translations) in plain factual sentence case with no em dashes and no installation commands (`paseo plugin add`, `npm install`, or `npm i`).
 - Declare local PNG `icon` and `media` assets (PNG, JPG, JPEG, WebP, GIF, MP4, or WebM; no SVG) inside `paseo-plugin.json` and keep their directory listed in `package.json` `files`.
-- Add HTTPS `funding` links only in `paseo-plugin.json`, `package.json`, or `.github/FUNDING.yml`.
+- Keep the same single-sentence description in both manifests. Omit funding links.
+- After verifying the npm install, [submit to the directory](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) with source `npm:@magicalwow/paseo-tabbed-workspaces` so the directory can track new versions.
 - Keep all Paseo host libraries and type-only packages in `devDependencies`, with zero runtime `dependencies` in `package.json`.
