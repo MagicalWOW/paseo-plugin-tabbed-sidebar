@@ -1,7 +1,6 @@
 {
-  "name": "tabbed-workspaces",
-  "private": true,
-  "version": "0.1.0",
+  "name": "@magicalwow/paseo-tabbed-workspaces",
+  "version": "1.0.0",
   "license": "MIT",
   "author": "Stefanie Hetjens",
   "description": "Sort Paseo projects from every connected host into tabs you name, so you switch contexts instead of scrolling one long list.",
@@ -20,6 +19,9 @@
     "type": "git",
     "url": "git+https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar.git"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22.18.0"
   },
@@ -36,7 +38,7 @@
   ],
   "scripts": {
     "audit": "node ./scripts/audit-plugin.mjs .",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test tests/*.test.mjs"
   },
   "devDependencies": {

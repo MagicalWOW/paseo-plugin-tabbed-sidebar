@@ -11,6 +11,12 @@ Sort Paseo projects from every connected host into tabs you name, so you switch 
 Needs Paseo 0.21.0 or newer on the app and the daemon.
 
 ```bash
+paseo plugin add npm:@magicalwow/paseo-tabbed-workspaces
+```
+
+Or from Git:
+
+```bash
 paseo plugin add git:MagicalWOW/paseo-plugin-tabbed-sidebar
 ```
 
