@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
+  "author": "Stefanie Hetjens",
   "description": "Organize Paseo projects across all connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.",
   "keywords": [
     "paseo",
