@@ -2,21 +2,79 @@ import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const UNASSIGNED_TAB_ID = "__unassigned__";
+export const NO_PROJECT_SECTION_KEY = "__no_project__";
+
+export const TAB_COLOR_KEYS = [
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "red",
+  "pink",
+  "purple",
+] as const;
+
+export type TabColorKey = (typeof TAB_COLOR_KEYS)[number];
+
+export const TAB_ICON_NAMES = [
+  "Folder",
+  "Briefcase",
+  "Code",
+  "Terminal",
+  "Rocket",
+  "Sparkles",
+  "Globe",
+  "Server",
+  "Database",
+  "Cpu",
+  "Layers",
+  "Wrench",
+  "BookOpen",
+  "FlaskConical",
+  "Shield",
+  "Star",
+  "Heart",
+  "Flame",
+  "Inbox",
+  "Home",
+] as const;
+
+export const QUICK_TAB_EMOJIS = [
+  "🚀",
+  "💼",
+  "🔥",
+  "✨",
+  "🧪",
+  "📦",
+  "🛠️",
+  "📚",
+  "🌐",
+  "⭐",
+  "🏠",
+  "🤖",
+] as const;
 
 export const workspaceTabSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  icon: z.string().trim().min(1).max(64).optional(),
+  emoji: z.string().trim().min(1).max(16).optional(),
+  color: z.enum(TAB_COLOR_KEYS).optional(),
 });
 
 export type WorkspaceTab = z.infer<typeof workspaceTabSchema>;
 
+export interface WorkspaceTabAppearance {
+  icon?: string | null;
+  emoji?: string | null;
+  color?: TabColorKey | null;
+}
+
 export const tabbedWorkspacesSettingsSchema = z.object({
   tabs: z.array(workspaceTabSchema).default([]),
-  /** Maps deterministic ProjectRef.key -> tab id. */
   assignments: z.record(z.string(), z.string()).default({}),
-  /** Custom project key order per tab id (including UNASSIGNED_TAB_ID). */
   projectOrderByTab: z.record(z.string(), z.array(z.string())).default({}),
-  /** Custom workspace key order per project key when sortWorkspacesBy === "custom". */
   workspaceOrderByProject: z.record(z.string(), z.array(z.string())).default({}),
   sortWorkspacesBy: z.enum(["custom", "recent", "name"]).default("custom"),
   nestChildWorkspaces: z.boolean().default(false),
@@ -25,8 +83,14 @@ export const tabbedWorkspacesSettingsSchema = z.object({
   showBranch: z.boolean().default(true),
   showDiffStat: z.boolean().default(true),
   showLabels: z.boolean().default(true),
+  showLastActivity: z.boolean().default(false),
   showBackgroundWorkspaces: z.boolean().default(false),
   showTabActivityDots: z.boolean().default(true),
+  followActiveWorkspace: z.boolean().default(true),
+  compactTabs: z.boolean().default(false),
+  showHostBadge: z.enum(["off", "auto", "always"]).default("auto"),
+  groupUnassignedByHost: z.boolean().default(false),
+  density: z.enum(["compact", "comfortable"]).default("comfortable"),
 });
 
 export type TabbedWorkspacesSettings = z.infer<typeof tabbedWorkspacesSettingsSchema>;
@@ -52,6 +116,34 @@ export const tabbedWorkspacesDeviceState = defineSettings({
   schema: tabbedWorkspacesDeviceStateSchema,
 });
 
+const TAB_COLOR_SET = new Set<string>(TAB_COLOR_KEYS);
+
+export function truncateCodeUnitsSafely(value: string, maxCodeUnits: number): string {
+  if (value.length <= maxCodeUnits) return value;
+  let result = "";
+  for (const cp of value) {
+    if (result.length + cp.length > maxCodeUnits) break;
+    result += cp;
+  }
+  return result;
+}
+
+export function normalizeTabAppearance(
+  appearance?: WorkspaceTabAppearance,
+): Pick<WorkspaceTab, "icon" | "emoji" | "color"> {
+  if (!appearance) return {};
+  const result: Pick<WorkspaceTab, "icon" | "emoji" | "color"> = {};
+  const emoji =
+    typeof appearance.emoji === "string" ? truncateCodeUnitsSafely(appearance.emoji.trim(), 16) : "";
+  const icon =
+    typeof appearance.icon === "string" ? truncateCodeUnitsSafely(appearance.icon.trim(), 64) : "";
+
+  if (emoji) result.emoji = emoji;
+  else if (icon) result.icon = icon;
+  if (appearance.color && TAB_COLOR_SET.has(appearance.color)) result.color = appearance.color;
+  return result;
+}
+
 export function createTabId(name: string, existingTabs: readonly WorkspaceTab[]): string {
   const baseSlug =
     name
@@ -61,14 +153,10 @@ export function createTabId(name: string, existingTabs: readonly WorkspaceTab[])
       .replace(/^-+|-+$/g, "") || "tab";
 
   const existingIds = new Set(existingTabs.map((tab) => tab.id));
-  if (!existingIds.has(baseSlug) && baseSlug !== UNASSIGNED_TAB_ID) {
-    return baseSlug;
-  }
+  if (!existingIds.has(baseSlug) && baseSlug !== UNASSIGNED_TAB_ID) return baseSlug;
 
   let suffix = 2;
-  while (existingIds.has(`${baseSlug}-${suffix}`)) {
-    suffix += 1;
-  }
+  while (existingIds.has(`${baseSlug}-${suffix}`)) suffix += 1;
   return `${baseSlug}-${suffix}`;
 }
 
@@ -78,8 +166,7 @@ export function resolveAssignedTabIdFromSet(
   validTabIds: ReadonlySet<string>,
 ): string {
   const assigned = assignments[projectKey];
-  if (!assigned) return UNASSIGNED_TAB_ID;
-  return validTabIds.has(assigned) ? assigned : UNASSIGNED_TAB_ID;
+  return assigned && validTabIds.has(assigned) ? assigned : UNASSIGNED_TAB_ID;
 }
 
 export function resolveAssignedTabId(
@@ -87,8 +174,9 @@ export function resolveAssignedTabId(
   settings: Pick<TabbedWorkspacesSettings, "tabs" | "assignments">,
 ): string {
   const assigned = settings.assignments[projectKey];
-  if (!assigned) return UNASSIGNED_TAB_ID;
-  return settings.tabs.some((tab) => tab.id === assigned) ? assigned : UNASSIGNED_TAB_ID;
+  return assigned && settings.tabs.some((tab) => tab.id === assigned)
+    ? assigned
+    : UNASSIGNED_TAB_ID;
 }
 
 export function sortByCustomOrder<T>(
@@ -97,11 +185,12 @@ export function sortByCustomOrder<T>(
   customOrder: readonly string[] | undefined,
   fallbackCompare?: (a: T, b: T) => number,
 ): T[] {
+  if (!customOrder?.length) {
+    return fallbackCompare ? [...items].sort(fallbackCompare) : [...items];
+  }
   const rank = new Map<string, number>();
-  if (customOrder) {
-    for (let i = 0; i < customOrder.length; i += 1) {
-      rank.set(customOrder[i]!, i);
-    }
+  for (let i = 0; i < customOrder.length; i += 1) {
+    rank.set(customOrder[i]!, i);
   }
   return [...items].sort((a, b) => {
     const aRank = rank.get(getKey(a));
@@ -123,12 +212,40 @@ export function reorderKeyList(
   const list = currentVisibleKeys.filter((key) => key !== draggedKey);
   const targetIndex = list.indexOf(targetKey);
   if (targetIndex === -1) return null;
-  const insertAt = position === "before" ? targetIndex : targetIndex + 1;
-  list.splice(insertAt, 0, draggedKey);
+  list.splice(position === "before" ? targetIndex : targetIndex + 1, 0, draggedKey);
   const unchanged =
     list.length === currentVisibleKeys.length &&
     list.every((key, idx) => key === currentVisibleKeys[idx]);
   return unchanged ? null : list;
+}
+
+function moveItemAtIndex<T>(items: readonly T[], index: number, direction: -1 | 1): T[] | null {
+  const targetIndex = index + direction;
+  if (index === -1 || targetIndex < 0 || targetIndex >= items.length) return null;
+  const next = [...items];
+  const [moved] = next.splice(index, 1);
+  if (moved === undefined) return null;
+  next.splice(targetIndex, 0, moved);
+  return next;
+}
+
+export function moveKeyInList(
+  currentKeys: readonly string[],
+  key: string,
+  direction: -1 | 1,
+): string[] | null {
+  return moveItemAtIndex(currentKeys, currentKeys.indexOf(key), direction);
+}
+
+function withOrderBucket(
+  map: Readonly<Record<string, string[]>>,
+  key: string,
+  orderedKeys: readonly string[],
+): Record<string, string[]> {
+  const next = { ...map };
+  if (orderedKeys.length > 0) next[key] = [...orderedKeys];
+  else delete next[key];
+  return next;
 }
 
 export function assignProjectToTab(
@@ -143,31 +260,26 @@ export function assignProjectToTab(
       : tabId;
 
   const nextAssignments = { ...settings.assignments };
-  if (resolvedTargetTabId === UNASSIGNED_TAB_ID) {
-    delete nextAssignments[projectKey];
-  } else {
-    nextAssignments[projectKey] = resolvedTargetTabId;
-  }
+  if (resolvedTargetTabId === UNASSIGNED_TAB_ID) delete nextAssignments[projectKey];
+  else nextAssignments[projectKey] = resolvedTargetTabId;
 
-  const nextProjectOrder = { ...settings.projectOrderByTab };
+  let nextProjectOrder = settings.projectOrderByTab;
   if (nextProjectOrder[previousTabId]) {
-    const remaining = nextProjectOrder[previousTabId]!.filter((key) => key !== projectKey);
-    if (remaining.length > 0) {
-      nextProjectOrder[previousTabId] = remaining;
-    } else {
-      delete nextProjectOrder[previousTabId];
-    }
+    nextProjectOrder = withOrderBucket(
+      nextProjectOrder,
+      previousTabId,
+      nextProjectOrder[previousTabId]!.filter((key) => key !== projectKey),
+    );
   }
   const destOrder = (nextProjectOrder[resolvedTargetTabId] ?? []).filter(
     (key) => key !== projectKey,
   );
-  nextProjectOrder[resolvedTargetTabId] = [...destOrder, projectKey];
+  nextProjectOrder = withOrderBucket(nextProjectOrder, resolvedTargetTabId, [
+    ...destOrder,
+    projectKey,
+  ]);
 
-  return {
-    ...settings,
-    assignments: nextAssignments,
-    projectOrderByTab: nextProjectOrder,
-  };
+  return { ...settings, assignments: nextAssignments, projectOrderByTab: nextProjectOrder };
 }
 
 export function setProjectOrderForTab(
@@ -175,15 +287,9 @@ export function setProjectOrderForTab(
   tabId: string,
   orderedProjectKeys: readonly string[],
 ): TabbedWorkspacesSettings {
-  const nextProjectOrder = { ...settings.projectOrderByTab };
-  if (orderedProjectKeys.length > 0) {
-    nextProjectOrder[tabId] = [...orderedProjectKeys];
-  } else {
-    delete nextProjectOrder[tabId];
-  }
   return {
     ...settings,
-    projectOrderByTab: nextProjectOrder,
+    projectOrderByTab: withOrderBucket(settings.projectOrderByTab, tabId, orderedProjectKeys),
   };
 }
 
@@ -192,36 +298,65 @@ export function setWorkspaceOrderForProject(
   projectKey: string,
   orderedWorkspaceKeys: readonly string[],
 ): TabbedWorkspacesSettings {
-  const nextWorkspaceOrder = { ...settings.workspaceOrderByProject };
-  if (orderedWorkspaceKeys.length > 0) {
-    nextWorkspaceOrder[projectKey] = [...orderedWorkspaceKeys];
-  } else {
-    delete nextWorkspaceOrder[projectKey];
-  }
   return {
     ...settings,
     sortWorkspacesBy: "custom",
-    workspaceOrderByProject: nextWorkspaceOrder,
+    workspaceOrderByProject: withOrderBucket(
+      settings.workspaceOrderByProject,
+      projectKey,
+      orderedWorkspaceKeys,
+    ),
   };
 }
 
 export function addWorkspaceTab(
   settings: TabbedWorkspacesSettings,
   rawName: string,
+  appearance?: WorkspaceTabAppearance,
 ): { next: TabbedWorkspacesSettings; tab: WorkspaceTab } | null {
   const name = rawName.trim();
   if (!name) return null;
   const tab: WorkspaceTab = {
     id: createTabId(name, settings.tabs),
     name,
+    ...normalizeTabAppearance(appearance),
   };
-  return {
-    tab,
-    next: {
-      ...settings,
-      tabs: [...settings.tabs, tab],
-    },
+  return { tab, next: { ...settings, tabs: [...settings.tabs, tab] } };
+}
+
+export function updateWorkspaceTab(
+  settings: TabbedWorkspacesSettings,
+  tabId: string,
+  patch: { name?: string } & WorkspaceTabAppearance,
+): TabbedWorkspacesSettings | null {
+  const existing = settings.tabs.find((tab) => tab.id === tabId);
+  if (!existing) return null;
+
+  const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+  if (!nextName) return null;
+
+  const hasEmojiUpdate = "emoji" in patch;
+  const hasIconUpdate = "icon" in patch;
+  const nextTab: WorkspaceTab = {
+    id: existing.id,
+    name: nextName,
+    ...normalizeTabAppearance({
+      emoji: hasEmojiUpdate ? patch.emoji : hasIconUpdate && patch.icon ? null : existing.emoji,
+      icon: hasIconUpdate ? patch.icon : hasEmojiUpdate && patch.emoji ? null : existing.icon,
+      color: "color" in patch ? patch.color : existing.color,
+    }),
   };
+
+  if (
+    nextTab.name === existing.name &&
+    nextTab.icon === existing.icon &&
+    nextTab.emoji === existing.emoji &&
+    nextTab.color === existing.color
+  ) {
+    return null;
+  }
+
+  return { ...settings, tabs: settings.tabs.map((tab) => (tab.id === tabId ? nextTab : tab)) };
 }
 
 export function renameWorkspaceTab(
@@ -230,12 +365,8 @@ export function renameWorkspaceTab(
   rawName: string,
 ): TabbedWorkspacesSettings | null {
   const name = rawName.trim();
-  if (!name) return null;
-  if (!settings.tabs.some((tab) => tab.id === tabId)) return null;
-  return {
-    ...settings,
-    tabs: settings.tabs.map((tab) => (tab.id === tabId ? { ...tab, name } : tab)),
-  };
+  if (!name || !settings.tabs.some((tab) => tab.id === tabId)) return null;
+  return { ...settings, tabs: settings.tabs.map((tab) => (tab.id === tabId ? { ...tab, name } : tab)) };
 }
 
 export function moveWorkspaceTab(
@@ -243,18 +374,12 @@ export function moveWorkspaceTab(
   tabId: string,
   direction: -1 | 1,
 ): TabbedWorkspacesSettings | null {
-  const index = settings.tabs.findIndex((tab) => tab.id === tabId);
-  if (index === -1) return null;
-  const targetIndex = index + direction;
-  if (targetIndex < 0 || targetIndex >= settings.tabs.length) return null;
-  const nextTabs = [...settings.tabs];
-  const [moved] = nextTabs.splice(index, 1);
-  if (!moved) return null;
-  nextTabs.splice(targetIndex, 0, moved);
-  return {
-    ...settings,
-    tabs: nextTabs,
-  };
+  const nextTabs = moveItemAtIndex(
+    settings.tabs,
+    settings.tabs.findIndex((tab) => tab.id === tabId),
+    direction,
+  );
+  return nextTabs ? { ...settings, tabs: nextTabs } : null;
 }
 
 export function reorderWorkspaceTabs(
@@ -263,16 +388,17 @@ export function reorderWorkspaceTabs(
   targetTabId: string,
   position: "before" | "after",
 ): TabbedWorkspacesSettings | null {
-  const ids = settings.tabs.map((tab) => tab.id);
-  const reorderedIds = reorderKeyList(ids, draggedTabId, targetTabId, position);
+  const reorderedIds = reorderKeyList(
+    settings.tabs.map((tab) => tab.id),
+    draggedTabId,
+    targetTabId,
+    position,
+  );
   if (!reorderedIds) return null;
   const byId = new Map(settings.tabs.map((tab) => [tab.id, tab]));
-  const nextTabs = reorderedIds
-    .map((id) => byId.get(id))
-    .filter((tab): tab is WorkspaceTab => Boolean(tab));
   return {
     ...settings,
-    tabs: nextTabs,
+    tabs: reorderedIds.map((id) => byId.get(id)).filter((tab): tab is WorkspaceTab => Boolean(tab)),
   };
 }
 
@@ -280,18 +406,15 @@ export function deleteWorkspaceTab(
   settings: TabbedWorkspacesSettings,
   tabId: string,
 ): TabbedWorkspacesSettings {
-  const nextTabs = settings.tabs.filter((tab) => tab.id !== tabId);
   const nextAssignments: Record<string, string> = {};
   for (const [projectKey, assignedTabId] of Object.entries(settings.assignments)) {
-    if (assignedTabId !== tabId) {
-      nextAssignments[projectKey] = assignedTabId;
-    }
+    if (assignedTabId !== tabId) nextAssignments[projectKey] = assignedTabId;
   }
   const nextProjectOrder = { ...settings.projectOrderByTab };
   delete nextProjectOrder[tabId];
   return {
     ...settings,
-    tabs: nextTabs,
+    tabs: settings.tabs.filter((tab) => tab.id !== tabId),
     assignments: nextAssignments,
     projectOrderByTab: nextProjectOrder,
   };

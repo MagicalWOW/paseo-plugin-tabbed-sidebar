@@ -6,24 +6,23 @@ export type SortableWorkspace = Pick<
   "pinnedAt" | "lastPromptAt" | "createdAt" | "title" | "name"
 >;
 
+const NAME_COLLATOR = new Intl.Collator();
+
 export function compareWorkspaces(
   a: SortableWorkspace,
   b: SortableWorkspace,
   sortBy: TabbedWorkspacesSettings["sortWorkspacesBy"],
 ): number {
-  const aPinned = a.pinnedAt ? 1 : 0;
-  const bPinned = b.pinnedAt ? 1 : 0;
-  if (aPinned !== bPinned) return bPinned - aPinned;
+  const pinnedDiff = (b.pinnedAt ? 1 : 0) - (a.pinnedAt ? 1 : 0);
+  if (pinnedDiff !== 0) return pinnedDiff;
 
-  if (sortBy === "recent" || sortBy === "custom") {
+  if (sortBy !== "name") {
     const aTime = a.lastPromptAt ?? a.createdAt ?? "";
     const bTime = b.lastPromptAt ?? b.createdAt ?? "";
-    if (aTime !== bTime) {
-      return bTime.localeCompare(aTime);
-    }
+    if (aTime !== bTime) return aTime < bTime ? 1 : -1;
   }
 
   const aName = (a.title?.trim() || a.name).toLowerCase();
   const bName = (b.title?.trim() || b.name).toLowerCase();
-  return aName.localeCompare(bName);
+  return NAME_COLLATOR.compare(aName, bName);
 }

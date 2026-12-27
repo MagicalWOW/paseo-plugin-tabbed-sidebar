@@ -1,98 +1,52 @@
 import type { PluginProjectSnapshot } from "@getpaseo/plugin";
-import {
-  type PluginSidebarViewProps,
-  type ProjectRef,
-  useProject,
-  useWorkspaces,
-  type WorkspaceRef,
-} from "@getpaseo/plugin/client";
+import { type ProjectRef, useProject, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, ProjectIcon } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { reorderKeyList, sortByCustomOrder } from "../shared/settings";
+import type { MenuAnchor } from "./context-menu";
 import {
-  type GestureResponderEvent,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import {
-  reorderKeyList,
-  sortByCustomOrder,
-  type TabbedWorkspacesSettings,
-} from "../shared/settings";
-import { measureAnchor, type MenuAnchor } from "./context-menu";
+  DropLine,
+  eventAnchor,
+  IconActionButton,
+  useSidebarContext,
+  type WorkspaceReorderContext,
+} from "./sidebar-ui";
 import {
   attachWebContextMenu,
   attachWebDraggable,
+  attachWebHover,
   attachWebReorderDropTarget,
+  combineCleanups,
   type DropEdge,
   isWebDragActiveOrRecent,
 } from "./web";
 import { WorkspaceRow } from "./workspace-row";
-import { compareWorkspaces } from "./workspace-sort";
 
 const staticStyles = StyleSheet.create({
-  blockExpanded: {
-    paddingBottom: 12,
-  },
-  blockCollapsed: {
-    paddingBottom: 0,
-  },
-  blockDragging: {
-    opacity: 0.45,
-  },
-  dropLine: {
-    height: 2,
-    marginHorizontal: 8,
-    marginVertical: 2,
-    borderRadius: 1,
-  },
+  blockCollapsed: { paddingBottom: 0 },
+  blockDragging: { opacity: 0.45 },
   projectRow: {
-    paddingVertical: 8,
     paddingHorizontal: 8,
     borderRadius: 8,
-    marginBottom: 4,
+    marginBottom: 2,
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 6,
   },
-  rowCompact: {
-    minHeight: 44,
-  },
-  rowDefault: {
-    minHeight: 36,
-  },
-  projectMain: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    minWidth: 0,
-  },
-  projectTitle: {
-    flex: 1,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "400",
-  },
-  menuButton: {
-    borderRadius: 6,
-    alignItems: "center",
-    justifyContent: "center",
+  projectMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
+  projectTitle: { flexShrink: 1, fontWeight: "400" },
+  hostBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: 1,
+    maxWidth: 92,
     flexShrink: 0,
   },
-  menuButtonCompact: {
-    width: 28,
-    height: 28,
-  },
-  menuButtonDefault: {
-    width: 24,
-    height: 24,
-  },
+  trailingActions: { flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 },
   newWorkspaceRow: {
     marginBottom: 2,
-    paddingVertical: 8,
     paddingLeft: 16,
     paddingRight: 12,
     borderRadius: 8,
@@ -100,84 +54,51 @@ const staticStyles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  newWorkspaceText: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "400",
-  },
+  newWorkspaceText: { fontWeight: "400" },
 });
 
 function selectProjectHeader(project: PluginProjectSnapshot) {
-  return {
-    displayName: project.displayName,
-    rootPath: project.rootPath,
-  };
-}
-
-interface WorkspaceTreeProps {
-  reference: WorkspaceRef;
-  projectKey: string;
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
-  activeWorkspaceKey: string | null;
-  showStatusText: boolean;
-  showBranch: boolean;
-  showDiffStat: boolean;
-  showLabels: boolean;
-  allVisibleKeys: ReadonlySet<string>;
-  childrenByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
-  depth: number;
-  renamingWorkspaceKey?: string | null;
-  onOpenWorkspace: (reference: WorkspaceRef) => void;
-  onFinishWorkspaceRename?: () => void;
-  onDragStart?: () => void;
-  onOpenWorkspaceMenu: (reference: WorkspaceRef, anchor: MenuAnchor) => void;
-  onReorderWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
+  return { displayName: project.displayName, rootPath: project.rootPath };
 }
 
 function WorkspaceTree({
   reference,
   projectKey,
-  theme,
-  compact,
   activeWorkspaceKey,
-  showStatusText,
-  showBranch,
-  showDiffStat,
-  showLabels,
+  renamingWorkspaceKey,
+  nowMs,
   allVisibleKeys,
   childrenByParentKey,
+  rootReorderContext,
   depth,
-  renamingWorkspaceKey,
-  onOpenWorkspace,
-  onFinishWorkspaceRename,
-  onDragStart,
-  onOpenWorkspaceMenu,
   onReorderWorkspace,
-}: WorkspaceTreeProps) {
-  const children = childrenByParentKey.get(reference.key) ?? [];
+}: {
+  reference: WorkspaceRef;
+  projectKey: string;
+  activeWorkspaceKey: string | null;
+  renamingWorkspaceKey: string | null;
+  nowMs?: number;
+  allVisibleKeys: ReadonlySet<string>;
+  childrenByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  rootReorderContext?: WorkspaceReorderContext;
+  depth: number;
+  onReorderWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
+}) {
+  const children = depth < 3 ? childrenByParentKey.get(reference.key) : undefined;
   return (
     <View>
       <WorkspaceRow
         reference={reference}
         projectKey={projectKey}
-        theme={theme}
-        compact={compact}
         isSelected={activeWorkspaceKey === reference.key}
-        showStatusText={showStatusText}
-        showBranch={showBranch}
-        showDiffStat={showDiffStat}
-        showLabels={showLabels}
+        nowMs={nowMs}
         indent={depth * 14}
         draggable={depth === 0}
+        reorderContext={depth === 0 ? rootReorderContext : undefined}
         isRenaming={renamingWorkspaceKey === reference.key}
-        onOpenWorkspace={onOpenWorkspace}
-        onFinishRename={onFinishWorkspaceRename}
-        onDragStart={onDragStart}
-        onOpenMenu={onOpenWorkspaceMenu}
         onReorderWorkspace={onReorderWorkspace}
       />
-      {depth < 3
+      {children
         ? children
             .filter((child) => allVisibleKeys.has(child.key))
             .map((child) => (
@@ -185,21 +106,12 @@ function WorkspaceTree({
                 key={child.key}
                 reference={child}
                 projectKey={projectKey}
-                theme={theme}
-                compact={compact}
                 activeWorkspaceKey={activeWorkspaceKey}
-                showStatusText={showStatusText}
-                showBranch={showBranch}
-                showDiffStat={showDiffStat}
-                showLabels={showLabels}
+                renamingWorkspaceKey={renamingWorkspaceKey}
+                nowMs={nowMs}
                 allVisibleKeys={allVisibleKeys}
                 childrenByParentKey={childrenByParentKey}
                 depth={depth + 1}
-                renamingWorkspaceKey={renamingWorkspaceKey}
-                onOpenWorkspace={onOpenWorkspace}
-                onFinishWorkspaceRename={onFinishWorkspaceRename}
-                onDragStart={onDragStart}
-                onOpenWorkspaceMenu={onOpenWorkspaceMenu}
                 onReorderWorkspace={onReorderWorkspace}
               />
             ))
@@ -208,506 +120,330 @@ function WorkspaceTree({
   );
 }
 
-interface NestedProjectWorkspacesProps {
-  projectKey: string;
-  orderedWorkspaces: readonly WorkspaceRef[];
-  sortWorkspacesBy: TabbedWorkspacesSettings["sortWorkspacesBy"];
-  showBackgroundWorkspaces: boolean;
-  showPinnedSection: boolean;
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
-  activeWorkspaceKey: string | null;
-  showStatusText: boolean;
-  showBranch: boolean;
-  showDiffStat: boolean;
-  showLabels: boolean;
-  renamingWorkspaceKey?: string | null;
-  onOpenWorkspace: (reference: WorkspaceRef) => void;
-  onFinishWorkspaceRename?: () => void;
-  onDragStart?: () => void;
-  onOpenWorkspaceMenu: (reference: WorkspaceRef, anchor: MenuAnchor) => void;
-  onReorderWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
-}
-
-function NestedProjectWorkspaces({
-  projectKey,
-  orderedWorkspaces,
-  sortWorkspacesBy,
-  showBackgroundWorkspaces,
-  showPinnedSection,
-  theme,
-  compact,
-  activeWorkspaceKey,
-  showStatusText,
-  showBranch,
-  showDiffStat,
-  showLabels,
-  renamingWorkspaceKey,
-  onOpenWorkspace,
-  onFinishWorkspaceRename,
-  onDragStart,
-  onOpenWorkspaceMenu,
-  onReorderWorkspace,
-}: NestedProjectWorkspacesProps) {
-  const childGroups = useWorkspaces({
-    where: (item) => {
-      if (item.project?.key !== projectKey) return false;
-      if (item.archivingAt) return false;
-      if (!showBackgroundWorkspaces && item.background) return false;
-      if (showPinnedSection && item.pinnedAt) return false;
-      return item.parentWorkspace !== null;
-    },
-    orderBy: (a, b) => compareWorkspaces(a, b, sortWorkspacesBy),
-    groupBy: (item) => (item.parentWorkspace ? item.parentWorkspace.key : []),
-  });
-
-  const { visibleKeys, rootWorkspaces, childrenByParentKey } = useMemo(() => {
-    const keys = new Set(orderedWorkspaces.map((ref) => ref.key));
-    const childMap = new Map<string, readonly WorkspaceRef[]>();
-    const childKeySet = new Set<string>();
-    for (const group of childGroups) {
-      if (keys.has(group.key)) {
-        const filteredChildren = group.items.filter((child) => keys.has(child.key));
-        if (filteredChildren.length > 0) {
-          childMap.set(group.key, filteredChildren);
-          for (const child of filteredChildren) {
-            childKeySet.add(child.key);
-          }
-        }
-      }
-    }
-
-    const roots = orderedWorkspaces.filter((ref) => !childKeySet.has(ref.key));
-    return {
-      visibleKeys: keys,
-      rootWorkspaces: roots,
-      childrenByParentKey: childMap,
-    };
-  }, [childGroups, orderedWorkspaces]);
-
-  return (
-    <>
-      {rootWorkspaces.map((workspaceRef) => (
-        <WorkspaceTree
-          key={workspaceRef.key}
-          reference={workspaceRef}
-          projectKey={projectKey}
-          theme={theme}
-          compact={compact}
-          activeWorkspaceKey={activeWorkspaceKey}
-          showStatusText={showStatusText}
-          showBranch={showBranch}
-          showDiffStat={showDiffStat}
-          showLabels={showLabels}
-          allVisibleKeys={visibleKeys}
-          childrenByParentKey={childrenByParentKey}
-          depth={0}
-          renamingWorkspaceKey={renamingWorkspaceKey}
-          onOpenWorkspace={onOpenWorkspace}
-          onFinishWorkspaceRename={onFinishWorkspaceRename}
-          onDragStart={onDragStart}
-          onOpenWorkspaceMenu={onOpenWorkspaceMenu}
-          onReorderWorkspace={onReorderWorkspace}
-        />
-      ))}
-    </>
-  );
-}
-
-interface ProjectWorkspacesBodyProps {
-  projectRef: ProjectRef;
-  projectDisplayName: string;
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
-  activeWorkspaceKey: string | null;
-  sortWorkspacesBy: TabbedWorkspacesSettings["sortWorkspacesBy"];
-  workspaceOrder: readonly string[] | undefined;
-  nestChildWorkspaces: boolean;
-  showPinnedSection: boolean;
-  showBackgroundWorkspaces: boolean;
-  showStatusText: boolean;
-  showBranch: boolean;
-  showDiffStat: boolean;
-  showLabels: boolean;
-  renamingWorkspaceKey?: string | null;
-  onOpenWorkspace: (reference: WorkspaceRef) => void;
-  onOpenProject: (reference: ProjectRef) => void;
-  onFinishWorkspaceRename?: () => void;
-  onDragStart?: () => void;
-  onOpenWorkspaceMenu: (workspaceRef: WorkspaceRef, anchor: MenuAnchor) => void;
-  onReorderWorkspaces: (projectKey: string, orderedWorkspaceKeys: readonly string[]) => void;
-}
-
-function ProjectWorkspacesBody({
-  projectRef,
-  projectDisplayName,
-  theme,
-  compact,
-  activeWorkspaceKey,
-  sortWorkspacesBy,
-  workspaceOrder,
-  nestChildWorkspaces,
-  showPinnedSection,
-  showBackgroundWorkspaces,
-  showStatusText,
-  showBranch,
-  showDiffStat,
-  showLabels,
-  renamingWorkspaceKey,
-  onOpenWorkspace,
-  onOpenProject,
-  onFinishWorkspaceRename,
-  onDragStart,
-  onOpenWorkspaceMenu,
-  onReorderWorkspaces,
-}: ProjectWorkspacesBodyProps) {
-  const rawWorkspaces = useWorkspaces({
-    where: (item) => {
-      if (item.project?.key !== projectRef.key) return false;
-      if (item.archivingAt) return false;
-      if (!showBackgroundWorkspaces && item.background) return false;
-      if (showPinnedSection && item.pinnedAt) return false;
-      return true;
-    },
-    orderBy: (a, b) => compareWorkspaces(a, b, sortWorkspacesBy),
-  });
-
-  const orderedWorkspaces = useMemo(() => {
-    if (sortWorkspacesBy !== "custom") {
-      return rawWorkspaces;
-    }
-    if (!workspaceOrder || workspaceOrder.length === 0) {
-      return rawWorkspaces;
-    }
-    return sortByCustomOrder(rawWorkspaces, (ref) => ref.key, workspaceOrder);
-  }, [rawWorkspaces, sortWorkspacesBy, workspaceOrder]);
-
-  const handleReorderWorkspace = useCallback(
-    (draggedKey: string, targetKey: string, edge: DropEdge) => {
-      const currentKeys = orderedWorkspaces.map((ref) => ref.key);
-      const nextOrder = reorderKeyList(currentKeys, draggedKey, targetKey, edge);
-      if (nextOrder) {
-        onReorderWorkspaces(projectRef.key, nextOrder);
-      }
-    },
-    [onReorderWorkspaces, orderedWorkspaces, projectRef.key],
-  );
-
-  return (
-    <View>
-      {nestChildWorkspaces ? (
-        <NestedProjectWorkspaces
-          projectKey={projectRef.key}
-          orderedWorkspaces={orderedWorkspaces}
-          sortWorkspacesBy={sortWorkspacesBy}
-          showBackgroundWorkspaces={showBackgroundWorkspaces}
-          showPinnedSection={showPinnedSection}
-          theme={theme}
-          compact={compact}
-          activeWorkspaceKey={activeWorkspaceKey}
-          showStatusText={showStatusText}
-          showBranch={showBranch}
-          showDiffStat={showDiffStat}
-          showLabels={showLabels}
-          renamingWorkspaceKey={renamingWorkspaceKey}
-          onOpenWorkspace={onOpenWorkspace}
-          onFinishWorkspaceRename={onFinishWorkspaceRename}
-          onDragStart={onDragStart}
-          onOpenWorkspaceMenu={onOpenWorkspaceMenu}
-          onReorderWorkspace={handleReorderWorkspace}
-        />
-      ) : (
-        orderedWorkspaces.map((workspaceRef) => (
-          <WorkspaceRow
-            key={workspaceRef.key}
-            reference={workspaceRef}
-            projectKey={projectRef.key}
-            theme={theme}
-            compact={compact}
-            isSelected={activeWorkspaceKey === workspaceRef.key}
-            showStatusText={showStatusText}
-            showBranch={showBranch}
-            showDiffStat={showDiffStat}
-            showLabels={showLabels}
-            draggable
-            isRenaming={renamingWorkspaceKey === workspaceRef.key}
-            onOpenWorkspace={onOpenWorkspace}
-            onFinishRename={onFinishWorkspaceRename}
-            onDragStart={onDragStart}
-            onOpenMenu={onOpenWorkspaceMenu}
-            onReorderWorkspace={handleReorderWorkspace}
-          />
-        ))
-      )}
-
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`New workspace in ${projectDisplayName}`}
-        onPress={() => onOpenProject(projectRef)}
-        style={[
-          staticStyles.newWorkspaceRow,
-          compact ? staticStyles.rowCompact : staticStyles.rowDefault,
-        ]}
-      >
-        <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
-        <Text
-          numberOfLines={1}
-          style={[staticStyles.newWorkspaceText, { color: theme.colors.foregroundMuted }]}
-        >
-          New workspace
-        </Text>
-      </Pressable>
-    </View>
-  );
-}
-
-export interface ProjectSectionProps {
-  projectRef: ProjectRef;
-  tabId: string;
-  theme: PluginSidebarViewProps["theme"];
-  compact: boolean;
-  activeWorkspaceKey: string | null;
-  sortWorkspacesBy: TabbedWorkspacesSettings["sortWorkspacesBy"];
-  workspaceOrder: readonly string[] | undefined;
-  nestChildWorkspaces: boolean;
-  showPinnedSection: boolean;
-  showBackgroundWorkspaces: boolean;
-  showStatusText: boolean;
-  showBranch: boolean;
-  showDiffStat: boolean;
-  showLabels: boolean;
-  collapsed: boolean;
-  renamingWorkspaceKey?: string | null;
-  onOpenWorkspace: (reference: WorkspaceRef) => void;
-  onOpenProject: (reference: ProjectRef) => void;
-  onFinishWorkspaceRename?: () => void;
-  onDragStart?: () => void;
-  onToggleCollapse: (projectKey: string) => void;
-  onOpenProjectMenu: (
-    projectRef: ProjectRef,
-    projectName: string,
-    projectPath: string,
-    anchor: MenuAnchor,
-  ) => void;
-  onOpenWorkspaceMenu: (workspaceRef: WorkspaceRef, anchor: MenuAnchor) => void;
-  onReorderProject: (draggedProjectKey: string, targetProjectKey: string, edge: DropEdge) => void;
-  onReorderWorkspaces: (projectKey: string, orderedWorkspaceKeys: readonly string[]) => void;
-  onDragProjectChange: (projectKey: string | null) => void;
-}
-
-export const ProjectSection = memo(function ProjectSection({
+const ProjectHeader = memo(function ProjectHeader({
   projectRef,
   tabId,
-  theme,
-  compact,
-  activeWorkspaceKey,
-  sortWorkspacesBy,
-  workspaceOrder,
-  nestChildWorkspaces,
-  showPinnedSection,
-  showBackgroundWorkspaces,
-  showStatusText,
-  showBranch,
-  showDiffStat,
-  showLabels,
+  displayName,
+  rootPath,
+  hostLabel,
+  showHostBadge,
   collapsed,
-  renamingWorkspaceKey,
-  onOpenWorkspace,
-  onOpenProject,
-  onFinishWorkspaceRename,
-  onDragStart,
-  onToggleCollapse,
-  onOpenProjectMenu,
-  onOpenWorkspaceMenu,
-  onReorderProject,
-  onReorderWorkspaces,
-  onDragProjectChange,
-}: ProjectSectionProps) {
-  const project = useProject(projectRef, selectProjectHeader);
+  onDraggingChange,
+  onDropEdgeChange,
+}: {
+  projectRef: ProjectRef;
+  tabId: string;
+  displayName: string;
+  rootPath: string;
+  hostLabel?: string | null;
+  showHostBadge: boolean;
+  collapsed: boolean;
+  onDraggingChange: (dragging: boolean) => void;
+  onDropEdgeChange: (edge: DropEdge | null) => void;
+}) {
+  const {
+    theme,
+    compact,
+    metrics,
+    text,
+    t,
+    onOpenProject,
+    onDragStart,
+    onToggleCollapse,
+    onOpenProjectMenu,
+    onReorderProject,
+    onDragProjectChange,
+  } = useSidebarContext();
   const headerRef = useRef<View>(null);
-  const menuButtonRef = useRef<View>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
+  const [isHeaderHovered, setIsHeaderHovered] = useState(false);
 
-  const handleOpenProjectMenuAt = useCallback(
-    (anchor: MenuAnchor) => {
-      if (!project) return;
-      onOpenProjectMenu(projectRef, project.displayName, project.rootPath, anchor);
-    },
-    [onOpenProjectMenu, project, projectRef],
-  );
+  const openMenuAt = (anchor: MenuAnchor) =>
+    onOpenProjectMenu(projectRef, displayName, rootPath, anchor);
 
   const callbacksRef = useRef({
-    handleOpenProjectMenuAt,
+    openMenuAt,
     onDragProjectChange,
     onDragStart,
     onReorderProject,
+    onDraggingChange,
+    onDropEdgeChange,
   });
   callbacksRef.current = {
-    handleOpenProjectMenuAt,
+    openMenuAt,
     onDragProjectChange,
     onDragStart,
     onReorderProject,
+    onDraggingChange,
+    onDropEdgeChange,
   };
 
-  const handleLongPressProjectMenu = useCallback(
-    (event: GestureResponderEvent) => {
-      handleOpenProjectMenuAt({
-        rect: {
-          x: event.nativeEvent.pageX,
-          y: event.nativeEvent.pageY,
-          width: 0,
-          height: 0,
-        },
-        align: "start",
-        offset: 0,
-      });
-    },
-    [handleOpenProjectMenuAt],
-  );
-
-  const hasProject = Boolean(project);
+  const enableDesktopHover = Platform.OS === "web" && !compact;
 
   useEffect(() => {
-    if (!hasProject) return;
-    const cleanups: (() => void)[] = [];
-    cleanups.push(
+    const cleanups = [
       attachWebDraggable(
         headerRef.current,
         { kind: "project", key: projectRef.key, scopeKey: tabId },
         {
           onDragStart: () => {
-            setIsDragging(true);
+            callbacksRef.current.onDraggingChange(true);
             callbacksRef.current.onDragProjectChange(projectRef.key);
-            callbacksRef.current.onDragStart?.();
+            callbacksRef.current.onDragStart();
           },
           onDragEnd: () => {
-            setIsDragging(false);
+            callbacksRef.current.onDraggingChange(false);
             callbacksRef.current.onDragProjectChange(null);
           },
         },
       ),
-    );
-    cleanups.push(
       attachWebReorderDropTarget(headerRef.current, {
         acceptKind: "project",
         selfKey: projectRef.key,
         scopeKey: tabId,
         axis: "vertical",
-        onEdgeChange: setDropEdge,
+        onEdgeChange: (edge) => callbacksRef.current.onDropEdgeChange(edge),
         onDrop: (draggedKey, edge) =>
           callbacksRef.current.onReorderProject(draggedKey, projectRef.key, edge),
       }),
-    );
-    cleanups.push(
-      attachWebContextMenu(headerRef.current, (rect) => {
-        callbacksRef.current.handleOpenProjectMenuAt({ rect, align: "start", offset: 0 });
-      }),
-    );
+      attachWebContextMenu(headerRef.current, (rect) =>
+        callbacksRef.current.openMenuAt({ rect, align: "start", offset: 0 }),
+      ),
+    ];
+    if (enableDesktopHover) cleanups.push(attachWebHover(headerRef.current, setIsHeaderHovered));
+    else setIsHeaderHovered(false);
 
-    return () => {
-      for (const cleanup of cleanups) cleanup();
+    return combineCleanups(...cleanups);
+  }, [enableDesktopHover, projectRef.key, tabId]);
+
+  const showQuickAdd = enableDesktopHover && isHeaderHovered;
+  const quickAddLabel = showQuickAdd
+    ? t("sidebar.newWorkspaceInProjectA11y", { name: displayName })
+    : "";
+
+  return (
+    <View
+      ref={headerRef}
+      style={[
+        staticStyles.projectRow,
+        { minHeight: metrics.headerMinHeight, paddingVertical: metrics.projectPaddingVertical },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t(
+          collapsed ? "sidebar.expandProjectA11y" : "sidebar.collapseProjectA11y",
+          { name: displayName },
+        )}
+        onPress={() => {
+          if (!isWebDragActiveOrRecent()) onToggleCollapse(projectRef.key);
+        }}
+        onLongPress={Platform.OS === "web" ? undefined : (event) => openMenuAt(eventAnchor(event))}
+        style={staticStyles.projectMain}
+      >
+        <ProjectIcon project={projectRef} displayName={displayName} size={metrics.projectIconSize} />
+        <Text numberOfLines={1} style={[staticStyles.projectTitle, text.baseMuted]}>
+          {displayName}
+        </Text>
+        {showHostBadge && hostLabel ? (
+          <View
+            style={[
+              staticStyles.hostBadge,
+              { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
+            ]}
+          >
+            <Text numberOfLines={1} style={text.xsMuted}>{hostLabel}</Text>
+          </View>
+        ) : null}
+        <Icon
+          name={collapsed ? "ChevronRight" : "ChevronDown"}
+          size={metrics.smallIconSize}
+          color={theme.colors.foregroundMuted}
+        />
+      </Pressable>
+
+      <View style={staticStyles.trailingActions}>
+        {showQuickAdd ? (
+          <IconActionButton
+            icon="Plus"
+            iconSize={metrics.iconSize}
+            accessibilityLabel={quickAddLabel}
+            tooltip={quickAddLabel}
+            onPress={() => onOpenProject(projectRef)}
+          />
+        ) : null}
+        <IconActionButton
+          icon="MoreVertical"
+          iconSize={metrics.iconSize}
+          accessibilityLabel={t("sidebar.projectMenuA11y", { name: displayName })}
+          onPressAnchor={(rect) => openMenuAt({ rect, align: "end", offset: 4 })}
+        />
+      </View>
+    </View>
+  );
+});
+
+export interface ProjectSectionProps {
+  projectRef: ProjectRef;
+  tabId: string;
+  hostLabel?: string | null;
+  showHostBadge: boolean;
+  workspaces: readonly WorkspaceRef[];
+  childrenByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  workspaceOrder: readonly string[] | undefined;
+  activeWorkspaceKey: string | null;
+  renamingWorkspaceKey: string | null;
+  nowMs?: number;
+  collapsed: boolean;
+}
+
+export const ProjectSection = memo(function ProjectSection({
+  projectRef,
+  tabId,
+  hostLabel,
+  showHostBadge,
+  workspaces,
+  childrenByParentKey,
+  workspaceOrder,
+  activeWorkspaceKey,
+  renamingWorkspaceKey,
+  nowMs,
+  collapsed,
+}: ProjectSectionProps) {
+  const {
+    theme,
+    metrics,
+    text,
+    t,
+    sortWorkspacesBy,
+    nestChildWorkspaces,
+    onOpenProject,
+    onReorderWorkspaces,
+  } = useSidebarContext();
+  const project = useProject(projectRef, selectProjectHeader);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
+
+  const orderedWorkspaces = useMemo(() => {
+    if (sortWorkspacesBy !== "custom" || !workspaceOrder?.length) return workspaces;
+    return sortByCustomOrder(workspaces, (ref) => ref.key, workspaceOrder);
+  }, [sortWorkspacesBy, workspaceOrder, workspaces]);
+
+  const nestedData = useMemo(() => {
+    if (!nestChildWorkspaces) return null;
+    const visibleKeys = new Set(orderedWorkspaces.map((ref) => ref.key));
+    const childKeySet = new Set<string>();
+    for (const ref of orderedWorkspaces) {
+      const children = childrenByParentKey.get(ref.key);
+      if (!children) continue;
+      for (const child of children) {
+        if (visibleKeys.has(child.key)) childKeySet.add(child.key);
+      }
+    }
+    const roots = orderedWorkspaces.filter((ref) => !childKeySet.has(ref.key));
+    return {
+      visibleKeys,
+      roots,
+      rootReorderContext:
+        sortWorkspacesBy === "custom"
+          ? { projectKey: projectRef.key, orderedKeys: roots.map((ref) => ref.key) }
+          : undefined,
     };
-  }, [hasProject, projectRef.key, tabId]);
+  }, [childrenByParentKey, nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy]);
+
+  const flatReorderContext = useMemo<WorkspaceReorderContext | undefined>(
+    () =>
+      sortWorkspacesBy === "custom" && !nestChildWorkspaces
+        ? { projectKey: projectRef.key, orderedKeys: orderedWorkspaces.map((ref) => ref.key) }
+        : undefined,
+    [nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy],
+  );
+
+  const handleReorderWorkspace = useCallback(
+    (draggedKey: string, targetKey: string, edge: DropEdge) => {
+      const nextOrder = reorderKeyList(
+        orderedWorkspaces.map((ref) => ref.key),
+        draggedKey,
+        targetKey,
+        edge,
+      );
+      if (nextOrder) onReorderWorkspaces(projectRef.key, nextOrder);
+    },
+    [onReorderWorkspaces, orderedWorkspaces, projectRef.key],
+  );
 
   if (!project) return null;
-
-  const iconSize = compact ? 20 : 16;
 
   return (
     <View
       style={[
-        collapsed ? staticStyles.blockCollapsed : staticStyles.blockExpanded,
+        collapsed
+          ? staticStyles.blockCollapsed
+          : { paddingBottom: metrics.projectBlockPaddingBottom },
         isDragging ? staticStyles.blockDragging : null,
       ]}
     >
-      {dropEdge === "before" ? (
-        <View style={[staticStyles.dropLine, { backgroundColor: theme.colors.accent }]} />
-      ) : null}
-      <View
-        ref={headerRef}
-        style={[
-          staticStyles.projectRow,
-          compact ? staticStyles.rowCompact : staticStyles.rowDefault,
-        ]}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${collapsed ? "Expand" : "Collapse"} project ${project.displayName}`}
-          onPress={() => {
-            if (isWebDragActiveOrRecent()) return;
-            onToggleCollapse(projectRef.key);
-          }}
-          onLongPress={Platform.OS === "web" ? undefined : handleLongPressProjectMenu}
-          style={staticStyles.projectMain}
-        >
-          <ProjectIcon project={projectRef} displayName={project.displayName} size={iconSize} />
-          <Text
-            numberOfLines={1}
-            style={[staticStyles.projectTitle, { color: theme.colors.foregroundMuted }]}
-          >
-            {project.displayName}
-          </Text>
-          <Icon
-            name={collapsed ? "ChevronRight" : "ChevronDown"}
-            size={12}
-            color={theme.colors.foregroundMuted}
-          />
-        </Pressable>
-
-        <View ref={menuButtonRef} collapsable={false}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Menu for project ${project.displayName}`}
-            hitSlop={4}
-            onPress={(event) => {
-              event.stopPropagation?.();
-              void measureAnchor(menuButtonRef.current, event).then((rect) => {
-                handleOpenProjectMenuAt({ rect, align: "end", offset: 4 });
-              });
-            }}
-            style={(state) => {
-              const hovered = (state as { pressed: boolean; hovered?: boolean }).hovered;
-              return [
-                staticStyles.menuButton,
-                compact ? staticStyles.menuButtonCompact : staticStyles.menuButtonDefault,
-                state.pressed || hovered ? { backgroundColor: theme.colors.surface2 } : null,
-              ];
-            }}
-          >
-            <Icon name="MoreVertical" size={14} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        </View>
-      </View>
+      {dropEdge === "before" ? <DropLine color={theme.colors.accent} spaced /> : null}
+      <ProjectHeader
+        projectRef={projectRef}
+        tabId={tabId}
+        displayName={project.displayName}
+        rootPath={project.rootPath}
+        hostLabel={hostLabel}
+        showHostBadge={showHostBadge}
+        collapsed={collapsed}
+        onDraggingChange={setIsDragging}
+        onDropEdgeChange={setDropEdge}
+      />
 
       {!collapsed ? (
-        <ProjectWorkspacesBody
-          projectRef={projectRef}
-          projectDisplayName={project.displayName}
-          theme={theme}
-          compact={compact}
-          activeWorkspaceKey={activeWorkspaceKey}
-          sortWorkspacesBy={sortWorkspacesBy}
-          workspaceOrder={workspaceOrder}
-          nestChildWorkspaces={nestChildWorkspaces}
-          showPinnedSection={showPinnedSection}
-          showBackgroundWorkspaces={showBackgroundWorkspaces}
-          showStatusText={showStatusText}
-          showBranch={showBranch}
-          showDiffStat={showDiffStat}
-          showLabels={showLabels}
-          renamingWorkspaceKey={renamingWorkspaceKey}
-          onOpenWorkspace={onOpenWorkspace}
-          onOpenProject={onOpenProject}
-          onFinishWorkspaceRename={onFinishWorkspaceRename}
-          onDragStart={onDragStart}
-          onOpenWorkspaceMenu={onOpenWorkspaceMenu}
-          onReorderWorkspaces={onReorderWorkspaces}
-        />
+        <View>
+          {nestedData
+            ? nestedData.roots.map((workspaceRef) => (
+                <WorkspaceTree
+                  key={workspaceRef.key}
+                  reference={workspaceRef}
+                  projectKey={projectRef.key}
+                  activeWorkspaceKey={activeWorkspaceKey}
+                  renamingWorkspaceKey={renamingWorkspaceKey}
+                  nowMs={nowMs}
+                  allVisibleKeys={nestedData.visibleKeys}
+                  childrenByParentKey={childrenByParentKey}
+                  rootReorderContext={nestedData.rootReorderContext}
+                  depth={0}
+                  onReorderWorkspace={handleReorderWorkspace}
+                />
+              ))
+            : orderedWorkspaces.map((workspaceRef) => (
+                <WorkspaceRow
+                  key={workspaceRef.key}
+                  reference={workspaceRef}
+                  projectKey={projectRef.key}
+                  isSelected={activeWorkspaceKey === workspaceRef.key}
+                  nowMs={nowMs}
+                  draggable
+                  reorderContext={flatReorderContext}
+                  isRenaming={renamingWorkspaceKey === workspaceRef.key}
+                  onReorderWorkspace={handleReorderWorkspace}
+                />
+              ))}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.newWorkspaceInProjectA11y", { name: project.displayName })}
+            onPress={() => onOpenProject(projectRef)}
+            style={[
+              staticStyles.newWorkspaceRow,
+              { minHeight: metrics.rowMinHeight, paddingVertical: metrics.rowPaddingVertical },
+            ]}
+          >
+            <Icon name="Plus" size={metrics.iconSize} color={theme.colors.foregroundMuted} />
+            <Text numberOfLines={1} style={[staticStyles.newWorkspaceText, text.baseMuted]}>
+              {t("sidebar.newWorkspace")}
+            </Text>
+          </Pressable>
+        </View>
       ) : null}
-      {dropEdge === "after" ? (
-        <View style={[staticStyles.dropLine, { backgroundColor: theme.colors.accent }]} />
-      ) : null}
+      {dropEdge === "after" ? <DropLine color={theme.colors.accent} spaced /> : null}
     </View>
   );
 });

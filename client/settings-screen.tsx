@@ -1,5 +1,10 @@
-import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import {
+  type PluginSurfaceProps,
+  useSettings,
+  useTranslation,
+} from "@getpaseo/plugin/client";
+import {
+  Icon,
   SettingsAction,
   SettingsCard,
   SettingsInput,
@@ -9,7 +14,7 @@ import {
   SettingsSwitch,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   addWorkspaceTab,
@@ -18,22 +23,31 @@ import {
   type TabbedWorkspacesSettings,
   tabbedWorkspacesSettings,
 } from "../shared/settings";
+import { computeSidebarTypography, resolveTabColorHex } from "./theme-metrics";
+import { messages } from "./translations";
+
+const NAV_SWITCHES = ["followActiveWorkspace", "compactTabs", "showTabActivityDots"] as const;
+const DISPLAY_SWITCHES = [
+  "nestChildWorkspaces",
+  "showPinnedSection",
+  "showStatusText",
+  "showBranch",
+  "showDiffStat",
+  "showLabels",
+  "showLastActivity",
+  "showBackgroundWorkspaces",
+] as const;
+
+type BooleanSettingKey =
+  | (typeof NAV_SWITCHES)[number]
+  | (typeof DISPLAY_SWITCHES)[number]
+  | "groupUnassignedByHost";
 
 const staticStyles = StyleSheet.create({
-  root: {
-    gap: 20,
-  },
-  errorText: {
-    fontSize: 13,
-  },
-  tabActionsRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  tabActionsWrap: {
-    flexWrap: "wrap",
-  },
+  root: { gap: 20 },
+  tabActionsRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  tabActionsWrap: { flexWrap: "wrap" },
+  tabColorSwatch: { width: 10, height: 10, borderRadius: 5 },
   actionButton: {
     paddingHorizontal: 8,
     paddingVertical: 5,
@@ -42,217 +56,193 @@ const staticStyles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  actionButtonCompact: {
-    minHeight: 40,
-    minWidth: 48,
-    paddingHorizontal: 12,
-  },
-  actionButtonText: {
-    fontSize: 12,
-  },
-  actionButtonTextCompact: {
-    fontSize: 13,
-  },
-  disabledOpacity: {
-    opacity: 0.4,
-  },
+  actionButtonCompact: { minHeight: 40, minWidth: 48, paddingHorizontal: 12 },
+  disabledOpacity: { opacity: 0.4 },
 });
 
 export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceProps) {
+  const { t } = useTranslation(messages);
   const settings = useSettings(tabbedWorkspacesSettings);
   const toast = useToast();
   const [newTabDraft, setNewTabDraft] = useState("");
   const [inputResetKey, setInputResetKey] = useState(0);
+  const typography = useMemo(() => computeSidebarTypography(theme), [theme]);
 
-  if (settings.status === "loading") {
+  const assignedCountsByTab = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (settings.status !== "ready") return counts;
+    for (const tabId of Object.values(settings.values.assignments)) {
+      counts.set(tabId, (counts.get(tabId) ?? 0) + 1);
+    }
+    return counts;
+  }, [settings.status === "ready" ? settings.values.assignments : null]);
+
+  if (settings.status !== "ready") {
     return (
-      <SettingsSection title="Tabbed Workspaces">
+      <SettingsSection title={t("settings.sectionTitle")}>
         <SettingsCard>
-          <SettingsRow label="Loading settings…" />
+          {settings.status === "loading" ? (
+            <SettingsRow label={t("settings.loading")} />
+          ) : settings.status === "error" ? (
+            <SettingsAction
+              label={t("settings.loadError")}
+              hint={settings.error}
+              actionLabel={t("settings.retry")}
+              onPress={() => void settings.reload()}
+            />
+          ) : (
+            <SettingsAction
+              label={t("settings.invalidTitle")}
+              hint={settings.error}
+              actionLabel={t("settings.resetToDefaults")}
+              disabled={settings.saving}
+              onPress={() => void settings.reset()}
+            />
+          )}
         </SettingsCard>
       </SettingsSection>
     );
   }
 
-  if (settings.status === "error") {
-    return (
-      <SettingsSection title="Tabbed Workspaces">
-        <SettingsCard>
-          <SettingsAction
-            label="Could not load settings"
-            hint={settings.error}
-            actionLabel="Retry"
-            onPress={() => void settings.reload()}
-          />
-        </SettingsCard>
-      </SettingsSection>
-    );
-  }
-
-  if (settings.status === "invalid") {
-    return (
-      <SettingsSection title="Tabbed Workspaces">
-        <SettingsCard>
-          <SettingsAction
-            label="Saved settings are invalid"
-            hint={settings.error}
-            actionLabel="Reset to defaults"
-            disabled={settings.saving}
-            onPress={() => void settings.reset()}
-          />
-        </SettingsCard>
-      </SettingsSection>
-    );
-  }
-
-  const values = settings.values;
-  const revision = settings.revision;
+  const { values, revision, saving } = settings;
   const compact = layout.compact;
+  const buttonFontSize = compact ? typography.tab : typography.sm;
 
   async function saveNext(
     next: TabbedWorkspacesSettings,
     successMessage?: string,
   ): Promise<boolean> {
     const ok = await settings.save(next, revision);
-    if (ok && successMessage) {
-      toast.show(successMessage, { variant: "success" });
-    }
+    if (ok && successMessage) toast.show(successMessage, { variant: "success" });
     return ok;
   }
 
-  function countAssignedProjects(tabId: string): number {
-    let count = 0;
-    for (const assigned of Object.values(values.assignments)) {
-      if (assigned === tabId) count += 1;
-    }
-    return count;
-  }
+  const renderSwitch = (key: BooleanSettingKey) => (
+    <SettingsSwitch
+      key={key}
+      label={t(`settings.${key}.label`)}
+      hint={t(`settings.${key}.hint`)}
+      value={values[key]}
+      disabled={saving}
+      onValueChange={(value) => void saveNext({ ...values, [key]: value })}
+    />
+  );
 
-  const buttonBaseStyle = [
-    staticStyles.actionButton,
-    compact ? staticStyles.actionButtonCompact : null,
-  ];
-  const buttonTextStyle = compact
-    ? staticStyles.actionButtonTextCompact
-    : staticStyles.actionButtonText;
+  const renderTabAction = (
+    label: string,
+    a11yLabel: string,
+    disabled: boolean,
+    onPress: () => void,
+    danger = false,
+  ) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        staticStyles.actionButton,
+        compact ? staticStyles.actionButtonCompact : null,
+        { borderColor: danger ? theme.colors.statusDanger : theme.colors.border },
+        disabled ? staticStyles.disabledOpacity : null,
+      ]}
+    >
+      <Text
+        style={{
+          fontSize: buttonFontSize,
+          color: danger ? theme.colors.statusDanger : theme.colors.foreground,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
 
   return (
     <View style={staticStyles.root}>
       {settings.saveError ? (
-        <Text style={[staticStyles.errorText, { color: theme.colors.statusDanger }]}>
-          Failed to save settings: {settings.saveError}
+        <Text style={{ fontSize: typography.tab, color: theme.colors.statusDanger }}>
+          {t("settings.saveFailed", { error: settings.saveError })}
         </Text>
       ) : null}
 
-      <SettingsSection title="Workspace display">
+      <SettingsSection title={t("settings.navigationAndTabs")}>
+        <SettingsCard>{NAV_SWITCHES.map(renderSwitch)}</SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.workspaceDisplay")}>
         <SettingsCard>
           <SettingsSelect
-            label="Sort workspaces"
-            hint="Drag workspaces in Custom mode to arrange them manually. Pinned workspaces stay first."
+            label={t("settings.sortWorkspaces.label")}
+            hint={t("settings.sortWorkspaces.hint")}
             value={values.sortWorkspacesBy}
             options={[
-              { label: "Custom (drag & drop)", value: "custom" },
-              { label: "Most recent activity", value: "recent" },
-              { label: "Name (A–Z)", value: "name" },
+              { label: t("settings.sortWorkspaces.custom"), value: "custom" },
+              { label: t("settings.sortWorkspaces.recent"), value: "recent" },
+              { label: t("settings.sortWorkspaces.name"), value: "name" },
             ]}
-            disabled={settings.saving}
-            onValueChange={(sortWorkspacesBy) => {
-              void saveNext({
-                ...values,
-                sortWorkspacesBy: sortWorkspacesBy as TabbedWorkspacesSettings["sortWorkspacesBy"],
-              });
-            }}
+            disabled={saving}
+            onValueChange={(sortWorkspacesBy) => void saveNext({ ...values, sortWorkspacesBy })}
           />
-          <SettingsSwitch
-            label="Nest child workspaces"
-            hint="Off matches Paseo’s flat default workspace list. Turn on to indent dispatched sub-workspaces."
-            value={values.nestChildWorkspaces}
-            disabled={settings.saving}
-            onValueChange={(nestChildWorkspaces) =>
-              void saveNext({ ...values, nestChildWorkspaces })
-            }
+          <SettingsSelect
+            label={t("settings.density.label")}
+            hint={t("settings.density.hint")}
+            value={values.density}
+            options={[
+              { label: t("settings.density.compact"), value: "compact" },
+              { label: t("settings.density.comfortable"), value: "comfortable" },
+            ]}
+            disabled={saving}
+            onValueChange={(density) => void saveNext({ ...values, density })}
           />
-          <SettingsSwitch
-            label="Pinned section"
-            hint="Group pinned workspaces at the top of the active tab."
-            value={values.showPinnedSection}
-            disabled={settings.saving}
-            onValueChange={(showPinnedSection) =>
-              void saveNext({ ...values, showPinnedSection })
-            }
-          />
-          <SettingsSwitch
-            label="Status text"
-            hint="Show the current status label under each workspace title."
-            value={values.showStatusText}
-            disabled={settings.saving}
-            onValueChange={(showStatusText) => void saveNext({ ...values, showStatusText })}
-          />
-          <SettingsSwitch
-            label="Git branch"
-            hint="Show the active git branch on workspace rows."
-            value={values.showBranch}
-            disabled={settings.saving}
-            onValueChange={(showBranch) => void saveNext({ ...values, showBranch })}
-          />
-          <SettingsSwitch
-            label="Diff stats"
-            hint="Show added and removed line counts on workspace rows."
-            value={values.showDiffStat}
-            disabled={settings.saving}
-            onValueChange={(showDiffStat) => void saveNext({ ...values, showDiffStat })}
-          />
-          <SettingsSwitch
-            label="Labels"
-            hint="Show assigned workspace labels on workspace rows."
-            value={values.showLabels}
-            disabled={settings.saving}
-            onValueChange={(showLabels) => void saveNext({ ...values, showLabels })}
-          />
-          <SettingsSwitch
-            label="Tab activity dots"
-            hint="Show a colored dot on tabs with running, failed, or waiting workspaces."
-            value={values.showTabActivityDots}
-            disabled={settings.saving}
-            onValueChange={(showTabActivityDots) =>
-              void saveNext({ ...values, showTabActivityDots })
-            }
-          />
-          <SettingsSwitch
-            label="Show background workspaces"
-            hint="Include background workspaces in the sidebar list."
-            value={values.showBackgroundWorkspaces}
-            disabled={settings.saving}
-            onValueChange={(showBackgroundWorkspaces) =>
-              void saveNext({ ...values, showBackgroundWorkspaces })
-            }
-          />
+          {DISPLAY_SWITCHES.map(renderSwitch)}
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="Tabs">
+      <SettingsSection title={t("settings.multiHost")}>
+        <SettingsCard>
+          <SettingsSelect
+            label={t("settings.showHostBadge.label")}
+            hint={t("settings.showHostBadge.hint")}
+            value={values.showHostBadge}
+            options={[
+              { label: t("settings.showHostBadge.off"), value: "off" },
+              { label: t("settings.showHostBadge.auto"), value: "auto" },
+              { label: t("settings.showHostBadge.always"), value: "always" },
+            ]}
+            disabled={saving}
+            onValueChange={(showHostBadge) => void saveNext({ ...values, showHostBadge })}
+          />
+          {renderSwitch("groupUnassignedByHost")}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.tabsSection")}>
         <SettingsCard>
           <SettingsInput
             key={inputResetKey}
-            label="Add tab"
-            hint="New tabs start empty. Assign projects from the sidebar."
+            label={t("settings.addTab.label")}
+            hint={t("settings.addTab.hint")}
             initialValue=""
-            placeholder="Tab name"
-            disabled={settings.saving}
+            placeholder={t("settings.addTab.placeholder")}
+            disabled={saving}
             onChangeText={setNewTabDraft}
           />
           {newTabDraft.trim().length > 0 ? (
             <SettingsAction
-              label={`Create "${newTabDraft.trim()}"`}
-              actionLabel={settings.saving ? "Creating…" : "Create tab"}
-              disabled={settings.saving}
+              label={t("settings.addTab.createLabel", { name: newTabDraft.trim() })}
+              actionLabel={saving ? t("settings.addTab.creating") : t("settings.addTab.createAction")}
+              disabled={saving}
               onPress={() => {
                 const created = addWorkspaceTab(values, newTabDraft);
                 if (!created) return;
-                void saveNext(created.next, `Created tab "${created.tab.name}"`).then((ok) => {
+                void saveNext(
+                  created.next,
+                  t("settings.addTab.createdToast", { name: created.tab.name }),
+                ).then((ok) => {
                   if (!ok) return;
                   setNewTabDraft("");
-                  setInputResetKey((value) => value + 1);
+                  setInputResetKey((v) => v + 1);
                 });
               }}
             />
@@ -260,21 +250,19 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
 
           {values.tabs.length === 0 ? (
             <SettingsRow
-              label="No custom tabs yet"
-              hint="Create a tab above or click + in the Tabbed workspaces sidebar."
+              label={t("settings.noCustomTabs.label")}
+              hint={t("settings.noCustomTabs.hint")}
             />
           ) : (
             values.tabs.map((tab, index) => {
-              const assignedCount = countAssignedProjects(tab.id);
+              const colorHex = resolveTabColorHex(tab.color);
               return (
                 <SettingsRow
                   key={tab.id}
-                  label={tab.name}
-                  hint={
-                    assignedCount === 1
-                      ? "1 assigned project"
-                      : `${assignedCount} assigned projects`
-                  }
+                  label={tab.emoji ? `${tab.emoji} ${tab.name}` : tab.name}
+                  hint={t("settings.assignedProjects", {
+                    count: assignedCountsByTab.get(tab.id) ?? 0,
+                  })}
                 >
                   <View
                     style={[
@@ -282,62 +270,44 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
                       compact ? staticStyles.tabActionsWrap : null,
                     ]}
                   >
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Move ${tab.name} up`}
-                      disabled={settings.saving || index === 0}
-                      onPress={() => {
+                    {tab.icon ? (
+                      <Icon
+                        name={tab.icon}
+                        size={14}
+                        color={colorHex ?? theme.colors.foregroundMuted}
+                      />
+                    ) : colorHex ? (
+                      <View style={[staticStyles.tabColorSwatch, { backgroundColor: colorHex }]} />
+                    ) : null}
+                    {renderTabAction(
+                      t("settings.tabUp"),
+                      t("settings.moveTabUpA11y", { name: tab.name }),
+                      saving || index === 0,
+                      () => {
                         const next = moveWorkspaceTab(values, tab.id, -1);
                         if (next) void saveNext(next);
-                      }}
-                      style={[
-                        ...buttonBaseStyle,
-                        { borderColor: theme.colors.border },
-                        settings.saving || index === 0 ? staticStyles.disabledOpacity : null,
-                      ]}
-                    >
-                      <Text style={[buttonTextStyle, { color: theme.colors.foreground }]}>Up</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Move ${tab.name} down`}
-                      disabled={settings.saving || index === values.tabs.length - 1}
-                      onPress={() => {
+                      },
+                    )}
+                    {renderTabAction(
+                      t("settings.tabDown"),
+                      t("settings.moveTabDownA11y", { name: tab.name }),
+                      saving || index === values.tabs.length - 1,
+                      () => {
                         const next = moveWorkspaceTab(values, tab.id, 1);
                         if (next) void saveNext(next);
-                      }}
-                      style={[
-                        ...buttonBaseStyle,
-                        { borderColor: theme.colors.border },
-                        settings.saving || index === values.tabs.length - 1
-                          ? staticStyles.disabledOpacity
-                          : null,
-                      ]}
-                    >
-                      <Text style={[buttonTextStyle, { color: theme.colors.foreground }]}>
-                        Down
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Delete ${tab.name}`}
-                      disabled={settings.saving}
-                      onPress={() => {
+                      },
+                    )}
+                    {renderTabAction(
+                      t("settings.tabDelete"),
+                      t("settings.deleteTabA11y", { name: tab.name }),
+                      saving,
+                      () =>
                         void saveNext(
                           deleteWorkspaceTab(values, tab.id),
-                          `Deleted tab "${tab.name}"`,
-                        );
-                      }}
-                      style={[
-                        ...buttonBaseStyle,
-                        { borderColor: theme.colors.statusDanger },
-                        settings.saving ? staticStyles.disabledOpacity : null,
-                      ]}
-                    >
-                      <Text style={[buttonTextStyle, { color: theme.colors.statusDanger }]}>
-                        Delete
-                      </Text>
-                    </Pressable>
+                          t("settings.deletedTabToast", { name: tab.name }),
+                        ),
+                      true,
+                    )}
                   </View>
                 </SettingsRow>
               );

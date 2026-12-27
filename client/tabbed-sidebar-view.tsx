@@ -1,9 +1,13 @@
+import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import {
   type PluginSidebarViewProps,
   type ProjectRef,
   type SettingsState,
+  useHosts,
   useProjects,
   useSettings,
+  useTranslation,
+  useWorkspace,
   useWorkspaces,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
@@ -15,8 +19,9 @@ import {
   addWorkspaceTab,
   assignProjectToTab,
   deleteWorkspaceTab,
+  moveKeyInList,
   moveWorkspaceTab,
-  renameWorkspaceTab,
+  NO_PROJECT_SECTION_KEY,
   reorderKeyList,
   reorderWorkspaceTabs,
   resolveAssignedTabId,
@@ -29,113 +34,129 @@ import {
   tabbedWorkspacesSettings,
   tabbedWorkspacesSettingsSchema,
   UNASSIGNED_TAB_ID,
+  updateWorkspaceTab,
   type WorkspaceTab,
+  type WorkspaceTabAppearance,
 } from "../shared/settings";
 import type { MenuAnchor } from "./context-menu";
-import { CreateTabModal, ManageTabModal, RenameWorkspaceModal } from "./modals";
+import {
+  ArchiveDoneWorkspacesModal,
+  ConfirmArchiveWorkspaceModal,
+  RenameWorkspaceModal,
+  TabModal,
+} from "./modals";
 import { ProjectSection } from "./project-section";
+import { registerSidebarActionListener, type SidebarActionCommand } from "./sidebar-actions";
+import {
+  applyScopedProjectOrder,
+  ATTENTION_PRIORITY,
+  cycleVisibleTabId,
+  getProjectReorderGroupKeys,
+  getVisibleTabIds,
+  groupProjectsByHost,
+  isStandaloneWorkspace,
+  resolveWorkspaceLocation,
+  shouldAutoFollowWorkspace,
+  shouldShowEmptyState,
+} from "./sidebar-helpers";
 import {
   ProjectContextMenu,
   type ProjectMenuTarget,
   WorkspaceContextMenu,
   type WorkspaceMenuTarget,
 } from "./sidebar-menus";
+import {
+  createSidebarTextStyles,
+  SidebarContext,
+  type SidebarContextValue,
+  type WorkspaceReorderContext,
+} from "./sidebar-ui";
 import { type TabActivityTone, TabBar } from "./tab-bar";
+import { computeSidebarDensityMetrics, computeSidebarTypography } from "./theme-metrics";
+import { messages } from "./translations";
 import type { DropEdge } from "./web";
 import { WorkspaceRow } from "./workspace-row";
 import { compareWorkspaces } from "./workspace-sort";
 
 const DEFAULT_SETTINGS: TabbedWorkspacesSettings = tabbedWorkspacesSettingsSchema.parse({});
-const EMPTY_COLLAPSED_PROJECTS: readonly string[] = [];
+const EMPTY_STRING_LIST: readonly string[] = [];
+const EMPTY_WORKSPACE_REFS: readonly WorkspaceRef[] = [];
+const EMPTY_CHILDREN_MAP: ReadonlyMap<string, readonly WorkspaceRef[]> = new Map();
 
+const ACTIVITY_TONE_BY_INDICATOR: Partial<Record<WorkspaceIndicator, Exclude<TabActivityTone, null>>> =
+  { failed: "danger", needs_input: "warning", running: "running" };
 const ACTIVITY_PRIORITY: Record<Exclude<TabActivityTone, null>, number> = {
   running: 1,
   warning: 2,
   danger: 3,
 };
 
+type ActiveMenu =
+  | { kind: "project"; target: ProjectMenuTarget }
+  | { kind: "workspace"; target: WorkspaceMenuTarget };
+
+type ActiveModal =
+  | { kind: "create-tab"; forProject?: { ref: ProjectRef; name: string } }
+  | { kind: "manage-tab"; tabId: string }
+  | { kind: "rename"; ref: WorkspaceRef }
+  | { kind: "quick-archive"; ref: WorkspaceRef; title: string }
+  | { kind: "archive-done"; ref: ProjectRef; name: string };
+
 const staticStyles = StyleSheet.create({
-  root: {
-    flex: 1,
-    minHeight: 0,
-  },
-  centeredRoot: {
-    flex: 1,
-    minHeight: 0,
+  root: { flex: 1, minHeight: 0 },
+  centeredRoot: { flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", gap: 8 },
+  jumpBanner: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "space-between",
     gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
   },
-  listScroll: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: 8,
-    paddingTop: 2,
-    paddingBottom: 16,
-  },
-  pinnedSection: {
-    paddingBottom: 8,
-  },
-  pinnedHeader: {
+  jumpBannerLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 },
+  jumpBannerText: { flex: 1 },
+  jumpBannerAction: { fontWeight: "600", flexShrink: 0 },
+  listScroll: { flex: 1 },
+  listContent: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 16 },
+  pinnedSection: { paddingBottom: 8 },
+  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 8, paddingRight: 4 },
+  sectionHeaderTitle: { fontWeight: "400" },
+  hostGroupHeader: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    paddingLeft: 8,
-    paddingRight: 4,
+    paddingHorizontal: 8,
+    paddingTop: 8,
+    paddingBottom: 4,
   },
-  pinnedHeaderCompact: {
-    minHeight: 44,
-  },
-  pinnedHeaderDefault: {
-    minHeight: 36,
-  },
-  pinnedTitle: {
-    fontSize: 12,
-    fontWeight: "400",
-  },
-  emptyBox: {
-    paddingHorizontal: 16,
-    paddingVertical: 28,
+  hostGroupTitle: { fontWeight: "600", flex: 1 },
+  noProjectHeader: {
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    marginBottom: 2,
+    flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  emptyTitle: {
-    fontSize: 14,
-    fontWeight: "600",
-    textAlign: "center",
-  },
-  emptyHint: {
-    fontSize: 13,
-    lineHeight: 18,
-    textAlign: "center",
-  },
-  errorBox: {
-    padding: 14,
-    gap: 10,
-  },
-  errorText: {
-    fontSize: 13,
-  },
-  errorActionsRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  retryButton: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 7,
-  },
-  retryButtonText: {
-    fontSize: 13,
-    fontWeight: "500",
-  },
+  noProjectTitle: { flex: 1, fontWeight: "400" },
+  emptyBox: { paddingHorizontal: 16, paddingVertical: 28, alignItems: "center", gap: 8 },
+  emptyTitle: { fontWeight: "600", textAlign: "center" },
+  emptyHint: { textAlign: "center" },
+  errorBox: { padding: 14, gap: 10 },
+  errorActionsRow: { flexDirection: "row", gap: 8 },
+  retryButton: { alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 7 },
+  retryButtonText: { fontWeight: "500" },
 });
 
-interface QueuedSaveEntry<T> {
-  updater: (current: T) => T | null;
-  resolve: (ok: boolean) => void;
+function selectActiveWorkspaceSummary(workspace: PluginWorkspaceSnapshot) {
+  return {
+    key: workspace.ref.key,
+    project: workspace.project,
+    isPinned: Boolean(workspace.pinnedAt),
+    title: workspace.title,
+    name: workspace.name,
+  };
 }
 
 function useSerializedSettingsSave<Schema extends ZodType>(
@@ -145,62 +166,49 @@ function useSerializedSettingsSave<Schema extends ZodType>(
   type Value = ZodOutput<Schema>;
   const stateRef = useRef(state);
   stateRef.current = state;
-  const onSaveFailedRef = useRef(onSaveFailed);
-  onSaveFailedRef.current = onSaveFailed;
+  const onFailRef = useRef(onSaveFailed);
+  onFailRef.current = onSaveFailed;
 
-  const queueRef = useRef<QueuedSaveEntry<Value>[]>([]);
+  const queueRef = useRef<{ updater: (current: Value) => Value | null; resolve: (ok: boolean) => void }[]>([]);
   const inFlightRef = useRef(false);
-  const awaitingRevisionRef = useRef<string | null>(null);
-  const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awaitingRevRef = useRef<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
-
-  const clearFallbackTimer = useCallback(() => {
-    if (fallbackTimerRef.current !== null) {
-      clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
-  }, []);
-
   const flushRef = useRef<() => void>(() => {});
 
-  const ensureFallbackTimer = useCallback(() => {
-    if (fallbackTimerRef.current !== null) return;
-    fallbackTimerRef.current = setTimeout(() => {
-      fallbackTimerRef.current = null;
-      awaitingRevisionRef.current = null;
-      flushRef.current();
-    }, 250);
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
   }, []);
 
   const flush = useCallback(() => {
-    if (!mountedRef.current || inFlightRef.current || queueRef.current.length === 0) {
+    if (!mountedRef.current || inFlightRef.current || queueRef.current.length === 0) return;
+
+    const cur = stateRef.current;
+    if (cur.status !== "ready") {
+      for (const item of queueRef.current.splice(0)) item.resolve(false);
+      return;
+    }
+    if (cur.saving) return;
+
+    if (awaitingRevRef.current !== null && cur.revision === awaitingRevRef.current) {
+      if (timerRef.current === null) {
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          awaitingRevRef.current = null;
+          flushRef.current();
+        }, 250);
+      }
       return;
     }
 
-    const currentState = stateRef.current;
-    if (currentState.status !== "ready") {
-      const pending = queueRef.current.splice(0, queueRef.current.length);
-      for (const item of pending) item.resolve(false);
-      return;
-    }
+    awaitingRevRef.current = null;
+    clearTimer();
 
-    if (currentState.saving) {
-      return;
-    }
-
-    if (
-      awaitingRevisionRef.current !== null &&
-      currentState.revision === awaitingRevisionRef.current
-    ) {
-      ensureFallbackTimer();
-      return;
-    }
-
-    awaitingRevisionRef.current = null;
-    clearFallbackTimer();
-
-    const batch = queueRef.current.splice(0, queueRef.current.length);
-    let nextValues = currentState.values;
+    const batch = queueRef.current.splice(0);
+    let nextValues = cur.values;
     let changed = false;
     try {
       for (const entry of batch) {
@@ -212,103 +220,72 @@ function useSerializedSettingsSave<Schema extends ZodType>(
       }
     } catch {
       for (const entry of batch) entry.resolve(false);
-      if (mountedRef.current) {
-        onSaveFailedRef.current?.();
-        if (queueRef.current.length > 0) {
-          void Promise.resolve().then(() => flushRef.current());
-        }
-      }
+      if (mountedRef.current) onFailRef.current?.();
+      if (mountedRef.current && queueRef.current.length > 0) void Promise.resolve().then(flushRef.current);
       return;
     }
 
     if (!changed) {
       for (const entry of batch) entry.resolve(true);
-      if (queueRef.current.length > 0) {
-        void Promise.resolve().then(() => flushRef.current());
-      }
+      if (mountedRef.current && queueRef.current.length > 0) void Promise.resolve().then(flushRef.current);
       return;
     }
 
-    const revisionUsed = currentState.revision;
+    const revUsed = cur.revision;
     inFlightRef.current = true;
-
-    void currentState
-      .save(nextValues, revisionUsed)
+    void cur
+      .save(nextValues, revUsed)
+      .then((ok) => ok, () => false)
       .then((ok) => {
         inFlightRef.current = false;
         for (const entry of batch) entry.resolve(ok);
-
         if (!mountedRef.current) return;
-
-        if (!ok) {
-          awaitingRevisionRef.current = null;
-          clearFallbackTimer();
-          onSaveFailedRef.current?.();
-          if (queueRef.current.length > 0) {
-            void Promise.resolve().then(() => flushRef.current());
-          }
-          return;
-        }
-
         const latest = stateRef.current;
-        if (latest.status === "ready" && latest.revision !== revisionUsed) {
-          awaitingRevisionRef.current = null;
-          clearFallbackTimer();
-          if (queueRef.current.length > 0) {
-            void Promise.resolve().then(() => flushRef.current());
-          }
+        if (!ok || (latest.status === "ready" && latest.revision !== revUsed)) {
+          awaitingRevRef.current = null;
+          clearTimer();
+          if (!ok) onFailRef.current?.();
+          if (queueRef.current.length > 0) void Promise.resolve().then(flushRef.current);
         } else {
-          awaitingRevisionRef.current = revisionUsed;
-          if (queueRef.current.length > 0) {
-            ensureFallbackTimer();
-          }
-        }
-      })
-      .catch(() => {
-        inFlightRef.current = false;
-        awaitingRevisionRef.current = null;
-        clearFallbackTimer();
-        for (const entry of batch) entry.resolve(false);
-        if (mountedRef.current) {
-          onSaveFailedRef.current?.();
-          if (queueRef.current.length > 0) {
-            void Promise.resolve().then(() => flushRef.current());
+          awaitingRevRef.current = revUsed;
+          if (queueRef.current.length > 0 && timerRef.current === null) {
+            timerRef.current = setTimeout(() => {
+              timerRef.current = null;
+              awaitingRevRef.current = null;
+              flushRef.current();
+            }, 250);
           }
         }
       });
-  }, [clearFallbackTimer, ensureFallbackTimer]);
+  }, [clearTimer]);
 
   flushRef.current = flush;
 
   const readyRevision = state.status === "ready" ? state.revision : null;
-
   useEffect(() => {
     if (
       state.status === "ready" &&
       !state.saving &&
-      (awaitingRevisionRef.current === null || state.revision !== awaitingRevisionRef.current)
+      (awaitingRevRef.current === null || state.revision !== awaitingRevRef.current)
     ) {
-      awaitingRevisionRef.current = null;
-      clearFallbackTimer();
+      awaitingRevRef.current = null;
+      clearTimer();
       flush();
     }
-  }, [clearFallbackTimer, flush, readyRevision, state.saving, state.status]);
+  }, [clearTimer, flush, readyRevision, state.saving, state.status]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearFallbackTimer();
-      const pending = queueRef.current.splice(0, queueRef.current.length);
-      for (const item of pending) item.resolve(false);
+      clearTimer();
+      for (const item of queueRef.current.splice(0)) item.resolve(false);
     };
-  }, [clearFallbackTimer]);
+  }, [clearTimer]);
 
   return useCallback(
     (updater: (current: Value) => Value | null): Promise<boolean> => {
-      if (stateRef.current.status !== "ready") {
-        return Promise.resolve(false);
-      }
+      if (stateRef.current.status !== "ready") return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
         queueRef.current.push({ updater, resolve });
         flush();
@@ -318,673 +295,987 @@ function useSerializedSettingsSave<Schema extends ZodType>(
   );
 }
 
-export function TabbedSidebarView(view: PluginSidebarViewProps) {
-  const { theme, layout, navigation, active } = view;
+export function TabbedSidebarView({ theme, layout, navigation, active }: PluginSidebarViewProps) {
+  const { t } = useTranslation(messages);
   const toast = useToast();
-
+  const hosts = useHosts();
   const hostSettings = useSettings(tabbedWorkspacesSettings);
   const deviceSettings = useSettings(tabbedWorkspacesDeviceState);
 
   const settings = hostSettings.status === "ready" ? hostSettings.values : DEFAULT_SETTINGS;
   const collapsedProjects =
-    deviceSettings.status === "ready"
-      ? deviceSettings.values.collapsedProjects
-      : EMPTY_COLLAPSED_PROJECTS;
+    deviceSettings.status === "ready" ? deviceSettings.values.collapsedProjects : EMPTY_STRING_LIST;
   const savedActiveTabId =
     deviceSettings.status === "ready" ? deviceSettings.values.activeTabId : UNASSIGNED_TAB_ID;
 
+  const typography = useMemo(() => computeSidebarTypography(theme), [theme]);
+  const text = useMemo(() => createSidebarTextStyles(theme, typography), [theme, typography]);
+  const metrics = useMemo(
+    () =>
+      computeSidebarDensityMetrics({
+        layoutCompact: layout.compact,
+        density: settings.density,
+        typography,
+      }),
+    [layout.compact, settings.density, typography],
+  );
+
   const activeWorkspaceKey = active.workspace?.key ?? null;
-
-  const navigationRef = useRef(navigation);
-  navigationRef.current = navigation;
-
-  const handleOpenWorkspace = useCallback((reference: WorkspaceRef) => {
-    navigationRef.current.openWorkspace(reference);
-  }, []);
-
-  const handleOpenProject = useCallback((reference: ProjectRef) => {
-    navigationRef.current.openProject(reference);
-  }, []);
+  const activeWorkspaceSummary = useWorkspace(active.workspace ?? "", selectActiveWorkspaceSummary);
 
   const [localActiveTabId, setLocalActiveTabId] = useState<string | null>(null);
   const [draggingProjectKey, setDraggingProjectKey] = useState<string | null>(null);
-  const [createTabOpen, setCreateTabOpen] = useState(false);
-  const [createTabForProject, setCreateTabForProject] = useState<{
-    ref: ProjectRef;
-    name: string;
-  } | null>(null);
-  const [managingTabId, setManagingTabId] = useState<string | null>(null);
-  const [projectMenuTarget, setProjectMenuTarget] = useState<ProjectMenuTarget | null>(null);
-  const [workspaceMenuTarget, setWorkspaceMenuTarget] = useState<WorkspaceMenuTarget | null>(null);
+  const [activeMenu, setActiveMenu] = useState<ActiveMenu | null>(null);
+  const [activeModal, setActiveModal] = useState<ActiveModal | null>(null);
   const [renamingWorkspaceKey, setRenamingWorkspaceKey] = useState<string | null>(null);
-  const [renameModalWorkspaceRef, setRenameModalWorkspaceRef] = useState<WorkspaceRef | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Track host settings save failures without reading stale hook closures.
+  useEffect(() => {
+    if (!settings.showLastActivity) return;
+    setNowMs(Date.now());
+    const interval = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(interval);
+  }, [settings.showLastActivity]);
+
   const hostSaveErrorRef = useRef<string | null>(hostSettings.saveError);
   hostSaveErrorRef.current = hostSettings.saveError;
-  const pendingHostErrorFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const awaitingHostSaveErrorRef = useRef(false);
+  const hostErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awaitingHostErrorRef = useRef(false);
 
-  const clearPendingHostErrorFallback = useCallback(() => {
-    if (pendingHostErrorFallbackRef.current !== null) {
-      clearTimeout(pendingHostErrorFallbackRef.current);
-      pendingHostErrorFallbackRef.current = null;
+  const clearHostErrorTimer = useCallback(() => {
+    if (hostErrorTimerRef.current !== null) {
+      clearTimeout(hostErrorTimerRef.current);
+      hostErrorTimerRef.current = null;
     }
   }, []);
 
   const handleHostSaveFailed = useCallback(() => {
-    const currentError = hostSaveErrorRef.current;
-    if (currentError) {
-      awaitingHostSaveErrorRef.current = false;
-      clearPendingHostErrorFallback();
-      toast.error(currentError);
+    clearHostErrorTimer();
+    if (hostSaveErrorRef.current) {
+      awaitingHostErrorRef.current = false;
+      toast.error(hostSaveErrorRef.current);
       return;
     }
-    awaitingHostSaveErrorRef.current = true;
-    clearPendingHostErrorFallback();
-    pendingHostErrorFallbackRef.current = setTimeout(() => {
-      pendingHostErrorFallbackRef.current = null;
-      if (!awaitingHostSaveErrorRef.current) return;
-      awaitingHostSaveErrorRef.current = false;
-      toast.error(hostSaveErrorRef.current ?? "Could not save tab settings.");
+    awaitingHostErrorRef.current = true;
+    hostErrorTimerRef.current = setTimeout(() => {
+      hostErrorTimerRef.current = null;
+      if (!awaitingHostErrorRef.current) return;
+      awaitingHostErrorRef.current = false;
+      toast.error(hostSaveErrorRef.current ?? t("sidebar.saveTabSettingsError"));
     }, 50);
-  }, [clearPendingHostErrorFallback, toast]);
+  }, [clearHostErrorTimer, t, toast]);
 
   useEffect(() => {
-    if (awaitingHostSaveErrorRef.current && hostSettings.saveError) {
-      awaitingHostSaveErrorRef.current = false;
-      clearPendingHostErrorFallback();
+    if (awaitingHostErrorRef.current && hostSettings.saveError) {
+      awaitingHostErrorRef.current = false;
+      clearHostErrorTimer();
       toast.error(hostSettings.saveError);
     }
-  }, [clearPendingHostErrorFallback, hostSettings.saveError, toast]);
+  }, [clearHostErrorTimer, hostSettings.saveError, toast]);
 
-  useEffect(() => {
-    return () => {
-      clearPendingHostErrorFallback();
-    };
-  }, [clearPendingHostErrorFallback]);
+  useEffect(() => clearHostErrorTimer, [clearHostErrorTimer]);
 
   const enqueueHostSave = useSerializedSettingsSave(hostSettings, handleHostSaveFailed);
   const enqueueDeviceSave = useSerializedSettingsSave(deviceSettings);
 
   const projects = useProjects({ orderBy: "displayName" });
-
-  const validTabIds = useMemo(
-    () => new Set(settings.tabs.map((tab) => tab.id)),
-    [settings.tabs],
-  );
-
-  const collapsedProjectSet = useMemo(
-    () => new Set(collapsedProjects),
-    [collapsedProjects],
-  );
+  const knownProjectKeys = useMemo(() => new Set(projects.map((p) => p.key)), [projects]);
+  const validTabIds = useMemo(() => new Set(settings.tabs.map((tab) => tab.id)), [settings.tabs]);
+  const collapsedProjectSet = useMemo(() => new Set(collapsedProjects), [collapsedProjects]);
 
   const { unassignedProjects, projectsByTab } = useMemo(() => {
-    const byTab = new Map<string, ProjectRef[]>();
-    for (const tab of settings.tabs) {
-      byTab.set(tab.id, []);
-    }
+    const byTab = new Map<string, ProjectRef[]>(settings.tabs.map((tab) => [tab.id, []]));
     const unassigned: ProjectRef[] = [];
-
     for (const projectRef of projects) {
       const tabId = resolveAssignedTabIdFromSet(projectRef.key, settings.assignments, validTabIds);
-      if (tabId === UNASSIGNED_TAB_ID) {
-        unassigned.push(projectRef);
-      } else {
-        const list = byTab.get(tabId);
-        if (list) {
-          list.push(projectRef);
-        } else {
-          unassigned.push(projectRef);
-        }
-      }
+      (tabId === UNASSIGNED_TAB_ID ? unassigned : (byTab.get(tabId) ?? unassigned)).push(projectRef);
     }
-
-    const sortedUnassigned = sortByCustomOrder(
-      unassigned,
-      (ref) => ref.key,
-      settings.projectOrderByTab[UNASSIGNED_TAB_ID],
-    );
-
     const sortedByTab = new Map<string, ProjectRef[]>();
     for (const [tabId, list] of byTab.entries()) {
-      sortedByTab.set(
-        tabId,
-        sortByCustomOrder(list, (ref) => ref.key, settings.projectOrderByTab[tabId]),
-      );
+      sortedByTab.set(tabId, sortByCustomOrder(list, (ref) => ref.key, settings.projectOrderByTab[tabId]));
     }
-
     return {
-      unassignedProjects: sortedUnassigned,
+      unassignedProjects: sortByCustomOrder(
+        unassigned,
+        (ref) => ref.key,
+        settings.projectOrderByTab[UNASSIGNED_TAB_ID],
+      ),
       projectsByTab: sortedByTab,
     };
   }, [projects, settings.assignments, settings.projectOrderByTab, settings.tabs, validTabIds]);
 
+  const hasStandaloneOutsideProjects =
+    useWorkspaces({
+      where: (item) =>
+        (unassignedProjects.length === 0 ||
+          (unassignedProjects.length === 1 && settings.showPinnedSection)) &&
+        !item.archivingAt &&
+        (settings.showBackgroundWorkspaces || !item.background) &&
+        isStandaloneWorkspace(item, knownProjectKeys),
+    }).length > 0;
+
+  const hasUnassignedContent = unassignedProjects.length > 0 || hasStandaloneOutsideProjects;
   const requestedTabId = localActiveTabId ?? savedActiveTabId;
-  const effectiveActiveTabId = useMemo(() => {
-    if (requestedTabId === UNASSIGNED_TAB_ID) {
-      if (unassignedProjects.length > 0) return UNASSIGNED_TAB_ID;
-      if (settings.tabs.length > 0) return settings.tabs[0]!.id;
-      return UNASSIGNED_TAB_ID;
-    }
-    if (validTabIds.has(requestedTabId)) {
-      return requestedTabId;
-    }
-    if (unassignedProjects.length > 0) return UNASSIGNED_TAB_ID;
-    if (settings.tabs.length > 0) return settings.tabs[0]!.id;
-    return UNASSIGNED_TAB_ID;
-  }, [requestedTabId, settings.tabs, unassignedProjects.length, validTabIds]);
+  const effectiveActiveTabId =
+    requestedTabId !== UNASSIGNED_TAB_ID && validTabIds.has(requestedTabId)
+      ? requestedTabId
+      : hasUnassignedContent
+        ? UNASSIGNED_TAB_ID
+        : (settings.tabs[0]?.id ?? UNASSIGNED_TAB_ID);
 
-  const activeProjects = useMemo(() => {
-    if (effectiveActiveTabId === UNASSIGNED_TAB_ID) {
-      return unassignedProjects;
-    }
-    return projectsByTab.get(effectiveActiveTabId) ?? [];
-  }, [effectiveActiveTabId, projectsByTab, unassignedProjects]);
+  const showUnassignedTab =
+    hasUnassignedContent ||
+    (draggingProjectKey !== null && effectiveActiveTabId !== UNASSIGNED_TAB_ID);
 
-  const activeProjectKeySet = useMemo(
-    () => new Set(activeProjects.map((project) => project.key)),
-    [activeProjects],
+  const visibleTabIds = useMemo(
+    () => getVisibleTabIds({ tabs: settings.tabs, showUnassigned: showUnassignedTab }),
+    [settings.tabs, showUnassignedTab],
   );
 
-  const pinnedWorkspaces = useWorkspaces({
+  const rawActiveProjects =
+    effectiveActiveTabId === UNASSIGNED_TAB_ID
+      ? unassignedProjects
+      : (projectsByTab.get(effectiveActiveTabId) ?? []);
+
+  const activeProjectKeySet = useMemo(
+    () => new Set(rawActiveProjects.map((project) => project.key)),
+    [rawActiveProjects],
+  );
+
+  // Scoped active-tab query: skips inactive tabs and collapsed projects (except pinned items).
+  const activeTabGroups = useWorkspaces({
     where: (item) => {
-      if (!settings.showPinnedSection) return false;
-      if (!item.pinnedAt || item.archivingAt) return false;
-      if (!settings.showBackgroundWorkspaces && item.background) return false;
-      return item.project ? activeProjectKeySet.has(item.project.key) : false;
+      if (item.archivingAt || (!settings.showBackgroundWorkspaces && item.background)) return false;
+      const standalone = isStandaloneWorkspace(item, knownProjectKeys);
+      if (standalone) return effectiveActiveTabId === UNASSIGNED_TAB_ID;
+      const pk = item.project.key;
+      if (!activeProjectKeySet.has(pk)) return false;
+      return (settings.showPinnedSection && Boolean(item.pinnedAt)) || !collapsedProjectSet.has(pk);
     },
-    orderBy: (a, b) => compareWorkspaces(a, b, settings.sortWorkspacesBy),
+    orderBy: (a, b) => {
+      if (!(settings.showPinnedSection && (a.pinnedAt || b.pinnedAt))) {
+        const aKey = isStandaloneWorkspace(a, knownProjectKeys) ? NO_PROJECT_SECTION_KEY : a.project.key;
+        const bKey = isStandaloneWorkspace(b, knownProjectKeys) ? NO_PROJECT_SECTION_KEY : b.project.key;
+        if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+      }
+      return compareWorkspaces(a, b, settings.sortWorkspacesBy);
+    },
+    groupBy: (item) => {
+      if (settings.showPinnedSection && item.pinnedAt) return "__pinned__";
+      const sectionKey = isStandaloneWorkspace(item, knownProjectKeys)
+        ? NO_PROJECT_SECTION_KEY
+        : item.project.key;
+      return settings.nestChildWorkspaces && item.parentWorkspace
+        ? [sectionKey, `C\0${item.parentWorkspace.key}`]
+        : sectionKey;
+    },
   });
 
-  const tabActivityGroups = useWorkspaces({
-    where: (item) =>
-      settings.showTabActivityDots &&
-      !item.archivingAt &&
-      (settings.showBackgroundWorkspaces || !item.background) &&
-      (item.indicator === "failed" ||
-        item.indicator === "needs_input" ||
-        item.indicator === "running"),
+  const { workspacesBySection, pinnedWorkspaces, childrenByParentKey } = useMemo(() => {
+    const sections = new Map<string, readonly WorkspaceRef[]>();
+    const children = settings.nestChildWorkspaces
+      ? new Map<string, readonly WorkspaceRef[]>()
+      : null;
+    let pinned: readonly WorkspaceRef[] = EMPTY_WORKSPACE_REFS;
+
+    for (const group of activeTabGroups) {
+      if (group.items.length === 0) continue;
+      if (group.key === "__pinned__") pinned = group.items;
+      else if (children && group.key.startsWith("C\0")) children.set(group.key.slice(2), group.items);
+      else sections.set(group.key, group.items);
+    }
+
+    return {
+      workspacesBySection: sections,
+      pinnedWorkspaces: pinned,
+      childrenByParentKey: children ?? EMPTY_CHILDREN_MAP,
+    };
+  }, [activeTabGroups, settings.nestChildWorkspaces]);
+
+  // Combined lightweight status query: only scans/sorts active/attention indicators across tabs.
+  const statusGroups = useWorkspaces({
+    where: (item) => {
+      if (item.archivingAt || (!settings.showBackgroundWorkspaces && item.background)) return false;
+      return (
+        Boolean(ATTENTION_PRIORITY[item.indicator]) ||
+        (settings.showTabActivityDots && item.indicator === "running")
+      );
+    },
+    orderBy: (a, b) => compareWorkspaces(a, b, "recent"),
     groupBy: (item) => {
-      if (!item.project) return [];
-      const tabId = resolveAssignedTabIdFromSet(
-        item.project.key,
+      const location = resolveWorkspaceLocation(
+        item,
+        knownProjectKeys,
         settings.assignments,
         validTabIds,
       );
-      return `${item.indicator}\0${tabId}`;
+      return item.indicator === "running"
+        ? `R\0${location.tabId}`
+        : `${item.indicator}\0${location.tabId}\0${location.sectionKey}`;
     },
   });
 
-  const tabActivity = useMemo(() => {
-    const map: Record<string, TabActivityTone> = {};
-    if (!settings.showTabActivityDots) return map;
-    for (const group of tabActivityGroups) {
+  const { tabActivity, orderedAttentionTargets } = useMemo(() => {
+    const activity: Record<string, TabActivityTone> = {};
+    const attention: { ref: WorkspaceRef; priority: number; tabId: string; sectionKey: string }[] =
+      [];
+
+    for (const group of statusGroups) {
       if (group.items.length === 0) continue;
-      const sep = group.key.indexOf("\0");
-      if (sep === -1) continue;
-      const indicator = group.key.slice(0, sep);
-      const tabId = group.key.slice(sep + 1);
-      const tone: Exclude<TabActivityTone, null> | null =
-        indicator === "failed"
-          ? "danger"
-          : indicator === "needs_input"
-            ? "warning"
-            : indicator === "running"
-              ? "running"
-              : null;
-      if (!tone) continue;
-      const current = map[tabId];
-      if (!current || ACTIVITY_PRIORITY[tone] > ACTIVITY_PRIORITY[current]) {
-        map[tabId] = tone;
+      if (group.key.startsWith("R\0")) {
+        if (settings.showTabActivityDots) {
+          const tabId = group.key.slice(2);
+          if (!activity[tabId]) activity[tabId] = "running";
+        }
+        continue;
+      }
+      const [indicator, tabId, sectionKey] = group.key.split("\0");
+      const ind = indicator as WorkspaceIndicator;
+      if (settings.showTabActivityDots && tabId) {
+        const tone = ACTIVITY_TONE_BY_INDICATOR[ind];
+        if (tone && (!activity[tabId] || ACTIVITY_PRIORITY[tone] > ACTIVITY_PRIORITY[activity[tabId]!])) {
+          activity[tabId] = tone;
+        }
+      }
+      const priority = ATTENTION_PRIORITY[ind] ?? 0;
+      if (priority && tabId && sectionKey) {
+        for (const ref of group.items) attention.push({ ref, priority, tabId, sectionKey });
       }
     }
-    return map;
-  }, [settings.showTabActivityDots, tabActivityGroups]);
 
-  const persistActiveTab = useCallback(
-    (tabId: string) => {
+    attention.sort((a, b) => b.priority - a.priority);
+    return { tabActivity: activity, orderedAttentionTargets: attention };
+  }, [settings.showTabActivityDots, statusGroups]);
+
+  const rawStandaloneWorkspaces =
+    workspacesBySection.get(NO_PROJECT_SECTION_KEY) ?? EMPTY_WORKSPACE_REFS;
+
+  const orderedStandaloneWorkspaces = useMemo(() => {
+    const order = settings.workspaceOrderByProject[NO_PROJECT_SECTION_KEY];
+    if (settings.sortWorkspacesBy !== "custom" || !order?.length) return rawStandaloneWorkspaces;
+    return sortByCustomOrder(rawStandaloneWorkspaces, (ref) => ref.key, order);
+  }, [rawStandaloneWorkspaces, settings.sortWorkspacesBy, settings.workspaceOrderByProject]);
+
+  const standaloneReorderContext = useMemo<WorkspaceReorderContext | undefined>(
+    () =>
+      settings.sortWorkspacesBy === "custom"
+        ? {
+            projectKey: NO_PROJECT_SECTION_KEY,
+            orderedKeys: orderedStandaloneWorkspaces.map((ref) => ref.key),
+          }
+        : undefined,
+    [orderedStandaloneWorkspaces, settings.sortWorkspacesBy],
+  );
+
+  const hasAnyStandaloneWorkspaces =
+    orderedStandaloneWorkspaces.length > 0 || hasStandaloneOutsideProjects;
+
+  const { hostLabelById, hostOrder, hasMultipleHosts } = useMemo(() => {
+    const labels = new Map<string, string>();
+    const order: string[] = [];
+    let onlineCount = 0;
+    for (const host of hosts) {
+      labels.set(host.serverId, host.label || host.serverId);
+      order.push(host.serverId);
+      if (host.status === "online") onlineCount += 1;
+    }
+    const distinctHostIds = new Set<string>();
+    for (const project of projects) distinctHostIds.add(project.hostId);
+    for (const workspace of orderedStandaloneWorkspaces) distinctHostIds.add(workspace.hostId);
+    return {
+      hostLabelById: labels,
+      hostOrder: order,
+      hasMultipleHosts: distinctHostIds.size > 1 || onlineCount > 1,
+    };
+  }, [hosts, orderedStandaloneWorkspaces, projects]);
+
+  const shouldShowHostBadge =
+    settings.showHostBadge === "always" || (settings.showHostBadge === "auto" && hasMultipleHosts);
+
+  const groupedUnassignedProjects = useMemo(
+    () =>
+      effectiveActiveTabId === UNASSIGNED_TAB_ID &&
+      settings.groupUnassignedByHost &&
+      hasMultipleHosts &&
+      unassignedProjects.length > 0
+        ? groupProjectsByHost(unassignedProjects, hostLabelById, hostOrder)
+        : null,
+    [
+      effectiveActiveTabId,
+      hasMultipleHosts,
+      hostLabelById,
+      hostOrder,
+      settings.groupUnassignedByHost,
+      unassignedProjects,
+    ],
+  );
+
+  const activeProjects = useMemo(
+    () =>
+      groupedUnassignedProjects
+        ? groupedUnassignedProjects.flatMap((group) => group.projects)
+        : rawActiveProjects,
+    [groupedUnassignedProjects, rawActiveProjects],
+  );
+
+  const activeWorkspaceLocation = useMemo(
+    () =>
+      activeWorkspaceSummary
+        ? resolveWorkspaceLocation(
+            activeWorkspaceSummary,
+            knownProjectKeys,
+            settings.assignments,
+            validTabIds,
+          )
+        : null,
+    [activeWorkspaceSummary, knownProjectKeys, settings.assignments, validTabIds],
+  );
+
+  // Single live state ref keeps all event handlers referentially stable across tab/project updates.
+  const liveRef = useRef({
+    navigation,
+    activeProjects,
+    groupedUnassignedProjects,
+    effectiveActiveTabId,
+    orderedStandaloneWorkspaces,
+    unassignedCount: unassignedProjects.length,
+    hasAnyStandaloneWorkspaces,
+    collapsedProjectSet,
+    visibleTabIds,
+    orderedAttentionTargets,
+    activeWorkspaceKey,
+    createTabOpen: activeModal?.kind === "create-tab",
+    t,
+    toast,
+  });
+  liveRef.current = {
+    navigation,
+    activeProjects,
+    groupedUnassignedProjects,
+    effectiveActiveTabId,
+    orderedStandaloneWorkspaces,
+    unassignedCount: unassignedProjects.length,
+    hasAnyStandaloneWorkspaces,
+    collapsedProjectSet,
+    visibleTabIds,
+    orderedAttentionTargets,
+    activeWorkspaceKey,
+    createTabOpen: activeModal?.kind === "create-tab",
+    t,
+    toast,
+  };
+
+  const actions = useMemo(() => {
+    const persistActiveTab = (tabId: string) => {
       setLocalActiveTabId(tabId);
-      void enqueueDeviceSave((current) =>
-        current.activeTabId === tabId ? null : { ...current, activeTabId: tabId },
+      void enqueueDeviceSave((cur) =>
+        cur.activeTabId === tabId ? null : { ...cur, activeTabId: tabId },
       );
-    },
-    [enqueueDeviceSave],
-  );
+    };
 
-  const toggleProjectCollapse = useCallback(
-    (projectKey: string) => {
-      void enqueueDeviceSave((current) => {
-        const exists = current.collapsedProjects.includes(projectKey);
-        const nextCollapsed = exists
-          ? current.collapsedProjects.filter((key) => key !== projectKey)
-          : [...current.collapsedProjects, projectKey];
-        return { ...current, collapsedProjects: nextCollapsed };
-      });
-    },
-    [enqueueDeviceSave],
-  );
-
-  const handleOpenCreateTab = useCallback(() => {
-    setCreateTabForProject(null);
-    setCreateTabOpen(true);
-  }, []);
-
-  const handleCreateTabOpenChange = useCallback((nextOpen: boolean) => {
-    setCreateTabOpen(nextOpen);
-    if (!nextOpen) {
-      setCreateTabForProject(null);
-    }
-  }, []);
-
-  const handleCreateTab = useCallback(
-    async (name: string) => {
-      const targetProject = createTabForProject;
-      let createdTab: WorkspaceTab | null = null;
-      const ok = await enqueueHostSave((current) => {
-        const created = addWorkspaceTab(current, name);
-        if (!created) return null;
-        createdTab = created.tab;
-        return targetProject
-          ? assignProjectToTab(created.next, targetProject.ref.key, created.tab.id)
-          : created.next;
-      });
-      if (ok && createdTab) {
-        const resolvedTab = createdTab as WorkspaceTab;
-        setCreateTabOpen(false);
-        setCreateTabForProject(null);
-        persistActiveTab(resolvedTab.id);
-        if (targetProject) {
-          toast.show(`Moved project to ${resolvedTab.name}`, { variant: "success" });
-        }
+    const revealLocation = (location: { tabId: string; sectionKey: string }) => {
+      if (liveRef.current.effectiveActiveTabId !== location.tabId) persistActiveTab(location.tabId);
+      if (liveRef.current.collapsedProjectSet.has(location.sectionKey)) {
+        void enqueueDeviceSave((cur) =>
+          cur.collapsedProjects.includes(location.sectionKey)
+            ? {
+                ...cur,
+                collapsedProjects: cur.collapsedProjects.filter((k) => k !== location.sectionKey),
+              }
+            : null,
+        );
       }
-    },
-    [createTabForProject, enqueueHostSave, persistActiveTab, toast],
-  );
+    };
 
-  const handleRenameTab = useCallback(
-    async (tabId: string, nextName: string) => {
-      const ok = await enqueueHostSave((current) => renameWorkspaceTab(current, tabId, nextName));
-      if (ok) {
-        setManagingTabId(null);
-      }
-    },
-    [enqueueHostSave],
-  );
-
-  const handleMoveTab = useCallback(
-    async (tabId: string, direction: -1 | 1) => {
-      await enqueueHostSave((current) => moveWorkspaceTab(current, tabId, direction));
-    },
-    [enqueueHostSave],
-  );
-
-  const handleReorderTab = useCallback(
-    (draggedTabId: string, targetTabId: string, edge: DropEdge) => {
-      void enqueueHostSave((current) =>
-        reorderWorkspaceTabs(current, draggedTabId, targetTabId, edge),
-      );
-    },
-    [enqueueHostSave],
-  );
-
-  const handleDeleteTab = useCallback(
-    async (tabId: string) => {
-      const ok = await enqueueHostSave((current) => deleteWorkspaceTab(current, tabId));
-      if (ok) {
-        setManagingTabId(null);
-        if (effectiveActiveTabId === tabId) {
-          persistActiveTab(UNASSIGNED_TAB_ID);
-        }
-      }
-    },
-    [effectiveActiveTabId, enqueueHostSave, persistActiveTab],
-  );
-
-  const handleAssignProject = useCallback(
-    async (projectKey: string, tabId: string) => {
-      let destinationName = tabId === UNASSIGNED_TAB_ID ? "Unassigned" : "tab";
+    const assignProject = async (projectKey: string, tabId: string) => {
+      const { t: tr, toast: to } = liveRef.current;
+      let destinationName = tabId === UNASSIGNED_TAB_ID ? tr("sidebar.unassigned") : "tab";
       let moved = false;
-      const ok = await enqueueHostSave((current) => {
-        const currentTabId = resolveAssignedTabId(projectKey, current);
-        if (currentTabId === tabId) {
-          return null;
-        }
+      const ok = await enqueueHostSave((cur) => {
+        if (resolveAssignedTabId(projectKey, cur) === tabId) return null;
         moved = true;
         if (tabId !== UNASSIGNED_TAB_ID) {
-          destinationName = current.tabs.find((tab) => tab.id === tabId)?.name ?? "tab";
+          destinationName = cur.tabs.find((tab) => tab.id === tabId)?.name ?? "tab";
         }
-        return assignProjectToTab(current, projectKey, tabId);
+        return assignProjectToTab(cur, projectKey, tabId);
       });
       if (ok && moved) {
-        toast.show(`Moved project to ${destinationName}`, { variant: "success" });
+        to.show(tr("sidebar.movedProjectToast", { name: destinationName }), { variant: "success" });
+        const cur = liveRef.current;
         if (
-          effectiveActiveTabId === UNASSIGNED_TAB_ID &&
-          unassignedProjects.length === 1 &&
+          cur.effectiveActiveTabId === UNASSIGNED_TAB_ID &&
+          cur.unassignedCount === 1 &&
+          !cur.hasAnyStandaloneWorkspaces &&
           tabId !== UNASSIGNED_TAB_ID
         ) {
           persistActiveTab(tabId);
         }
       }
-    },
-    [effectiveActiveTabId, enqueueHostSave, persistActiveTab, toast, unassignedProjects.length],
-  );
+    };
 
-  const handleDropProjectOnTab = useCallback(
-    (projectKey: string, tabId: string) => {
-      setDraggingProjectKey(null);
-      void handleAssignProject(projectKey, tabId);
-    },
-    [handleAssignProject],
-  );
+    const reorderWorkspaces = (projectKey: string, orderedWorkspaceKeys: readonly string[]) => {
+      void enqueueHostSave((cur) => setWorkspaceOrderForProject(cur, projectKey, orderedWorkspaceKeys));
+    };
 
-  const handleReorderProject = useCallback(
-    (draggedProjectKey: string, targetProjectKey: string, edge: DropEdge) => {
-      setDraggingProjectKey(null);
-      const currentKeys = activeProjects.map((ref) => ref.key);
-      const nextOrder = reorderKeyList(currentKeys, draggedProjectKey, targetProjectKey, edge);
-      if (!nextOrder) return;
-      void enqueueHostSave((current) =>
-        setProjectOrderForTab(current, effectiveActiveTabId, nextOrder),
-      );
-    },
-    [activeProjects, effectiveActiveTabId, enqueueHostSave],
-  );
+    return {
+      persistActiveTab,
+      revealLocation,
+      assignProject,
+      openWorkspace: (ref: WorkspaceRef) => liveRef.current.navigation.openWorkspace(ref),
+      openProject: (ref: ProjectRef) => liveRef.current.navigation.openProject(ref),
+      finishWorkspaceRename: () => setRenamingWorkspaceKey(null),
+      closeMenu: () => setActiveMenu(null),
+      closeModal: () => setActiveModal(null),
+      openCreateTab: () => setActiveModal({ kind: "create-tab" }),
+      openManageTab: (tabId: string) => setActiveModal({ kind: "manage-tab", tabId }),
+      toggleProjectCollapse: (projectKey: string) => {
+        void enqueueDeviceSave((cur) => ({
+          ...cur,
+          collapsedProjects: cur.collapsedProjects.includes(projectKey)
+            ? cur.collapsedProjects.filter((key) => key !== projectKey)
+            : [...cur.collapsedProjects, projectKey],
+        }));
+      },
+      openProjectMenu: (projectRef: ProjectRef, name: string, path: string, anchor: MenuAnchor) =>
+        setActiveMenu({ kind: "project", target: { ref: projectRef, name, path, anchor } }),
+      openWorkspaceMenu: (
+        ref: WorkspaceRef,
+        anchor: MenuAnchor,
+        reorderContext?: WorkspaceReorderContext,
+      ) => setActiveMenu({ kind: "workspace", target: { ref, anchor, reorderContext } }),
+      openQuickArchive: (ref: WorkspaceRef, title: string) =>
+        setActiveModal({ kind: "quick-archive", ref, title }),
+      dropProjectOnTab: (projectKey: string, tabId: string) => {
+        setDraggingProjectKey(null);
+        void assignProject(projectKey, tabId);
+      },
+      reorderTab: (draggedTabId: string, targetTabId: string, edge: DropEdge) => {
+        void enqueueHostSave((cur) => reorderWorkspaceTabs(cur, draggedTabId, targetTabId, edge));
+      },
+      reorderProject: (draggedKey: string, targetKey: string, edge: DropEdge) => {
+        setDraggingProjectKey(null);
+        const {
+          activeProjects: list,
+          groupedUnassignedProjects: grouped,
+          effectiveActiveTabId: tabId,
+        } = liveRef.current;
+        const scopedKeys = getProjectReorderGroupKeys({
+          projectKey: targetKey,
+          activeProjects: list,
+          groupedProjects: grouped,
+        });
+        if (!scopedKeys.includes(draggedKey)) return;
+        const reorderedScoped = reorderKeyList(scopedKeys, draggedKey, targetKey, edge);
+        if (!reorderedScoped) return;
+        const nextOrder = applyScopedProjectOrder({
+          allTabProjectKeys: list.map((r) => r.key),
+          scopedGroupKeys: scopedKeys,
+          reorderedGroupKeys: reorderedScoped,
+        });
+        void enqueueHostSave((cur) => setProjectOrderForTab(cur, tabId, nextOrder));
+      },
+      reorderWorkspaces,
+      reorderStandaloneWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => {
+        const nextOrder = reorderKeyList(
+          liveRef.current.orderedStandaloneWorkspaces.map((r) => r.key),
+          draggedKey,
+          targetKey,
+          edge,
+        );
+        if (nextOrder) reorderWorkspaces(NO_PROJECT_SECTION_KEY, nextOrder);
+      },
+    };
+  }, [enqueueDeviceSave, enqueueHostSave]);
 
-  const handleMoveProjectPosition = useCallback(
-    async (projectKey: string, direction: -1 | 1) => {
-      const currentKeys = activeProjects.map((ref) => ref.key);
-      const index = currentKeys.indexOf(projectKey);
-      if (index === -1) return;
-      const targetIndex = index + direction;
-      if (targetIndex < 0 || targetIndex >= currentKeys.length) return;
-      const nextOrder = [...currentKeys];
-      const [moved] = nextOrder.splice(index, 1);
-      if (!moved) return;
-      nextOrder.splice(targetIndex, 0, moved);
-      await enqueueHostSave((current) =>
-        setProjectOrderForTab(current, effectiveActiveTabId, nextOrder),
-      );
-    },
-    [activeProjects, effectiveActiveTabId, enqueueHostSave],
-  );
+  const lastAutoFollowedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeWorkspaceKey) {
+      lastAutoFollowedKeyRef.current = null;
+      return;
+    }
+    if (
+      !shouldAutoFollowWorkspace({
+        hostSettingsStatus: hostSettings.status,
+        deviceSettingsStatus: deviceSettings.status,
+        followActiveWorkspace: settings.followActiveWorkspace,
+        activeWorkspaceKey,
+        lastFollowedWorkspaceKey: lastAutoFollowedKeyRef.current,
+        hasLocation: Boolean(activeWorkspaceLocation),
+      }) ||
+      !activeWorkspaceLocation
+    ) {
+      return;
+    }
+    lastAutoFollowedKeyRef.current = activeWorkspaceKey;
+    actions.revealLocation(activeWorkspaceLocation);
+  }, [
+    actions,
+    activeWorkspaceKey,
+    activeWorkspaceLocation,
+    deviceSettings.status,
+    hostSettings.status,
+    settings.followActiveWorkspace,
+  ]);
 
-  const handleReorderWorkspaces = useCallback(
-    (projectKey: string, orderedWorkspaceKeys: readonly string[]) => {
-      void enqueueHostSave((current) =>
-        setWorkspaceOrderForProject(current, projectKey, orderedWorkspaceKeys),
-      );
-    },
-    [enqueueHostSave],
-  );
-
-  const closeMenus = useCallback(() => {
-    setProjectMenuTarget(null);
-    setWorkspaceMenuTarget(null);
-  }, []);
-
-  const handleCloseProjectMenu = useCallback(() => setProjectMenuTarget(null), []);
-  const handleCloseWorkspaceMenu = useCallback(() => setWorkspaceMenuTarget(null), []);
-  const handleCloseManageTab = useCallback(() => setManagingTabId(null), []);
-  const handleCloseRenameModal = useCallback(() => setRenameModalWorkspaceRef(null), []);
-
-  const handleCreateTabForProject = useCallback((project: { ref: ProjectRef; name: string }) => {
-    setCreateTabForProject(project);
-    setCreateTabOpen(true);
-  }, []);
-
-  const handleOpenProjectMenu = useCallback(
-    (projectRef: ProjectRef, projectName: string, projectPath: string, anchor: MenuAnchor) => {
-      setWorkspaceMenuTarget(null);
-      setProjectMenuTarget({ ref: projectRef, name: projectName, path: projectPath, anchor });
-    },
-    [],
-  );
-
-  const handleOpenWorkspaceMenu = useCallback((reference: WorkspaceRef, anchor: MenuAnchor) => {
-    setProjectMenuTarget(null);
-    setWorkspaceMenuTarget({ ref: reference, anchor });
-  }, []);
-
-  const handleStartWorkspaceRename = useCallback(
-    (reference: WorkspaceRef) => {
-      if (Platform.OS === "web" && !layout.compact) {
-        setRenamingWorkspaceKey(reference.key);
-      } else {
-        setRenameModalWorkspaceRef(reference);
+  useEffect(() => {
+    return registerSidebarActionListener((command: SidebarActionCommand) => {
+      const cur = liveRef.current;
+      switch (command.type) {
+        case "tab.next":
+        case "tab.previous": {
+          const next = cycleVisibleTabId(
+            cur.visibleTabIds,
+            cur.effectiveActiveTabId,
+            command.type === "tab.next" ? 1 : -1,
+          );
+          if (next) actions.persistActiveTab(next);
+          break;
+        }
+        case "tab.select": {
+          const target = cur.visibleTabIds[command.index];
+          if (target) actions.persistActiveTab(target);
+          break;
+        }
+        case "attention.next": {
+          const list = cur.orderedAttentionTargets;
+          if (list.length === 0) {
+            cur.toast.show(cur.t("sidebar.noAttentionToast"), { variant: "info" });
+            return;
+          }
+          const idx =
+            cur.activeWorkspaceKey && list.length > 1
+              ? list.findIndex((entry) => entry.ref.key === cur.activeWorkspaceKey)
+              : -1;
+          const target = list[idx !== -1 ? (idx + 1) % list.length : 0]!;
+          actions.revealLocation({ tabId: target.tabId, sectionKey: target.sectionKey });
+          cur.navigation.openWorkspace(target.ref);
+          break;
+        }
+        case "tab.create":
+          if (!cur.createTabOpen) actions.openCreateTab();
+          break;
       }
-    },
-    [layout.compact],
-  );
+    });
+  }, [actions]);
 
-  const handleFinishWorkspaceRename = useCallback(() => {
-    setRenamingWorkspaceKey(null);
-  }, []);
-
-  const managingTabIndex = useMemo(
-    () => (managingTabId ? settings.tabs.findIndex((tab) => tab.id === managingTabId) : -1),
-    [managingTabId, settings.tabs],
-  );
-  const managingTab = managingTabIndex >= 0 ? settings.tabs[managingTabIndex] ?? null : null;
-
-  const projectMenuIndex = useMemo(
-    () =>
-      projectMenuTarget
-        ? activeProjects.findIndex((ref) => ref.key === projectMenuTarget.ref.key)
-        : -1,
-    [activeProjects, projectMenuTarget],
-  );
-
-  const activeCustomTab = useMemo(
-    () => settings.tabs.find((tab) => tab.id === effectiveActiveTabId) ?? null,
-    [effectiveActiveTabId, settings.tabs],
+  const sidebarContextValue = useMemo<SidebarContextValue>(
+    () => ({
+      theme,
+      compact: layout.compact,
+      typography,
+      metrics,
+      text,
+      t,
+      sortWorkspacesBy: settings.sortWorkspacesBy,
+      nestChildWorkspaces: settings.nestChildWorkspaces,
+      showStatusText: settings.showStatusText,
+      showBranch: settings.showBranch,
+      showDiffStat: settings.showDiffStat,
+      showLabels: settings.showLabels,
+      showLastActivity: settings.showLastActivity,
+      onOpenWorkspace: actions.openWorkspace,
+      onOpenProject: actions.openProject,
+      onFinishWorkspaceRename: actions.finishWorkspaceRename,
+      onDragStart: actions.closeMenu,
+      onToggleCollapse: actions.toggleProjectCollapse,
+      onOpenProjectMenu: actions.openProjectMenu,
+      onOpenWorkspaceMenu: actions.openWorkspaceMenu,
+      onQuickArchiveWorkspace: actions.openQuickArchive,
+      onReorderProject: actions.reorderProject,
+      onReorderWorkspaces: actions.reorderWorkspaces,
+      onDragProjectChange: setDraggingProjectKey,
+    }),
+    [
+      actions,
+      layout.compact,
+      metrics,
+      settings.nestChildWorkspaces,
+      settings.showBranch,
+      settings.showDiffStat,
+      settings.showLabels,
+      settings.showLastActivity,
+      settings.showStatusText,
+      settings.sortWorkspacesBy,
+      t,
+      text,
+      theme,
+      typography,
+    ],
   );
 
   if (hostSettings.status === "loading") {
     return (
       <View style={staticStyles.centeredRoot}>
         <ActivityIndicator color={theme.colors.accent} />
-        <Text style={[staticStyles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-          Loading tabs…
-        </Text>
+        <Text style={[staticStyles.emptyHint, text.tabMuted]}>{t("sidebar.loadingTabs")}</Text>
       </View>
     );
   }
 
-  if (hostSettings.status === "error" || hostSettings.status === "invalid") {
+  if (hostSettings.status !== "ready") {
+    const renderErrorButton = (label: string, onPress: () => void) => (
+      <Pressable
+        accessibilityRole="button"
+        style={[staticStyles.retryButton, { backgroundColor: theme.colors.surface2 }]}
+        onPress={onPress}
+      >
+        <Text style={[staticStyles.retryButtonText, text.tab]}>{label}</Text>
+      </Pressable>
+    );
     return (
       <View style={staticStyles.errorBox}>
-        <Text style={[staticStyles.errorText, { color: theme.colors.statusDanger }]}>
-          Could not load tabs: {hostSettings.error}
+        <Text style={text.tabDanger}>
+          {t("sidebar.loadTabsError", { error: hostSettings.error })}
         </Text>
         <View style={staticStyles.errorActionsRow}>
-          <Pressable
-            accessibilityRole="button"
-            style={[staticStyles.retryButton, { backgroundColor: theme.colors.surface2 }]}
-            onPress={() => void hostSettings.reload()}
-          >
-            <Text style={[staticStyles.retryButtonText, { color: theme.colors.foreground }]}>
-              Retry
-            </Text>
-          </Pressable>
-          {hostSettings.status === "invalid" ? (
-            <Pressable
-              accessibilityRole="button"
-              style={[staticStyles.retryButton, { backgroundColor: theme.colors.surface2 }]}
-              onPress={() => void hostSettings.reset()}
-            >
-              <Text style={[staticStyles.retryButtonText, { color: theme.colors.foreground }]}>
-                Reset tabs
-              </Text>
-            </Pressable>
-          ) : null}
+          {renderErrorButton(t("sidebar.retry"), () => void hostSettings.reload())}
+          {hostSettings.status === "invalid"
+            ? renderErrorButton(t("sidebar.resetTabs"), () => void hostSettings.reset())
+            : null}
         </View>
       </View>
     );
   }
 
-  return (
-    <View style={staticStyles.root}>
-      <TabBar
-        theme={theme}
-        compact={layout.compact}
-        tabs={settings.tabs}
-        activeTabId={effectiveActiveTabId}
-        unassignedCount={unassignedProjects.length}
-        isDraggingProject={draggingProjectKey !== null}
-        tabActivity={tabActivity}
-        onSelectTab={persistActiveTab}
-        onCreateTab={handleOpenCreateTab}
-        onManageTab={setManagingTabId}
-        onDragStart={closeMenus}
-        onDropProjectOnTab={handleDropProjectOnTab}
-        onReorderTab={handleReorderTab}
-      />
+  const isActiveWorkspaceHidden = Boolean(
+    activeWorkspaceSummary &&
+      activeWorkspaceLocation &&
+      (activeWorkspaceLocation.tabId !== effectiveActiveTabId ||
+        (!(activeWorkspaceSummary.isPinned && settings.showPinnedSection) &&
+          collapsedProjectSet.has(activeWorkspaceLocation.sectionKey))),
+  );
 
-      <ScrollView style={staticStyles.listScroll} contentContainerStyle={staticStyles.listContent}>
-        {pinnedWorkspaces.length > 0 ? (
-          <View style={staticStyles.pinnedSection}>
-            <View
-              style={[
-                staticStyles.pinnedHeader,
-                layout.compact
-                  ? staticStyles.pinnedHeaderCompact
-                  : staticStyles.pinnedHeaderDefault,
-              ]}
-            >
-              <Text
-                accessibilityRole="header"
-                style={[staticStyles.pinnedTitle, { color: theme.colors.foregroundMuted }]}
-              >
-                Pinned
+  const activeCustomTab = settings.tabs.find((tab) => tab.id === effectiveActiveTabId) ?? null;
+  const activeNowMs = settings.showLastActivity ? nowMs : undefined;
+  const noProjectCollapsed = collapsedProjectSet.has(NO_PROJECT_SECTION_KEY);
+  const showNoProjectSection =
+    effectiveActiveTabId === UNASSIGNED_TAB_ID && orderedStandaloneWorkspaces.length > 0;
+  const activeWorkspaceTitle = activeWorkspaceSummary
+    ? activeWorkspaceSummary.title?.trim() || activeWorkspaceSummary.name
+    : "";
+  const managingTabIndex =
+    activeModal?.kind === "manage-tab"
+      ? settings.tabs.findIndex((tab) => tab.id === activeModal.tabId)
+      : -1;
+  const managingTab = managingTabIndex >= 0 ? (settings.tabs[managingTabIndex] ?? null) : null;
+
+  const renderProjectSection = (
+    projectRef: ProjectRef,
+    showBadge: boolean,
+    dragScopeId: string = effectiveActiveTabId,
+  ) => (
+    <ProjectSection
+      key={projectRef.key}
+      projectRef={projectRef}
+      tabId={dragScopeId}
+      hostLabel={hostLabelById.get(projectRef.hostId) ?? null}
+      showHostBadge={showBadge}
+      workspaces={workspacesBySection.get(projectRef.key) ?? EMPTY_WORKSPACE_REFS}
+      childrenByParentKey={childrenByParentKey}
+      workspaceOrder={settings.workspaceOrderByProject[projectRef.key]}
+      activeWorkspaceKey={activeWorkspaceKey}
+      renamingWorkspaceKey={renamingWorkspaceKey}
+      nowMs={activeNowMs}
+      collapsed={collapsedProjectSet.has(projectRef.key)}
+    />
+  );
+
+  const projectMenuGroupKeys =
+    activeMenu?.kind === "project"
+      ? getProjectReorderGroupKeys({
+          projectKey: activeMenu.target.ref.key,
+          activeProjects,
+          groupedProjects: groupedUnassignedProjects,
+        })
+      : EMPTY_STRING_LIST;
+
+  return (
+    <SidebarContext.Provider value={sidebarContextValue}>
+      <View style={staticStyles.root}>
+        <TabBar
+          compactTabs={settings.compactTabs}
+          tabs={settings.tabs}
+          activeTabId={effectiveActiveTabId}
+          unassignedCount={unassignedProjects.length}
+          showUnassigned={showUnassignedTab}
+          tabActivity={tabActivity}
+          onSelectTab={actions.persistActiveTab}
+          onCreateTab={actions.openCreateTab}
+          onManageTab={actions.openManageTab}
+          onDropProjectOnTab={actions.dropProjectOnTab}
+          onReorderTab={actions.reorderTab}
+        />
+
+        {isActiveWorkspaceHidden && activeWorkspaceLocation ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.jumpToActiveA11y", { title: activeWorkspaceTitle })}
+            onPress={() => actions.revealLocation(activeWorkspaceLocation)}
+            style={[
+              staticStyles.jumpBanner,
+              { borderBottomColor: theme.colors.border, backgroundColor: theme.colors.surface1 },
+            ]}
+          >
+            <View style={staticStyles.jumpBannerLeft}>
+              <Icon name="Crosshair" size={metrics.smallIconSize} color={theme.colors.accent} />
+              <Text numberOfLines={1} style={[staticStyles.jumpBannerText, text.smMuted]}>
+                {t("sidebar.jumpToActiveLabel", { title: activeWorkspaceTitle })}
               </Text>
             </View>
-            {pinnedWorkspaces.map((workspaceRef) => (
-              <WorkspaceRow
-                key={workspaceRef.key}
-                reference={workspaceRef}
-                theme={theme}
-                compact={layout.compact}
-                isSelected={activeWorkspaceKey === workspaceRef.key}
-                showStatusText={settings.showStatusText}
-                showBranch={settings.showBranch}
-                showDiffStat={settings.showDiffStat}
-                showLabels={settings.showLabels}
-                isRenaming={renamingWorkspaceKey === workspaceRef.key}
-                onOpenWorkspace={handleOpenWorkspace}
-                onFinishRename={handleFinishWorkspaceRename}
-                onDragStart={closeMenus}
-                onOpenMenu={handleOpenWorkspaceMenu}
-              />
-            ))}
-          </View>
+            <Text style={[staticStyles.jumpBannerAction, text.smAccent]}>
+              {t("sidebar.jumpToActive")}
+            </Text>
+          </Pressable>
         ) : null}
 
-        {activeProjects.length > 0 ? (
-          activeProjects.map((projectRef) => (
-            <ProjectSection
-              key={projectRef.key}
-              projectRef={projectRef}
-              tabId={effectiveActiveTabId}
-              theme={theme}
-              compact={layout.compact}
-              activeWorkspaceKey={activeWorkspaceKey}
-              sortWorkspacesBy={settings.sortWorkspacesBy}
-              workspaceOrder={settings.workspaceOrderByProject[projectRef.key]}
-              nestChildWorkspaces={settings.nestChildWorkspaces}
-              showPinnedSection={settings.showPinnedSection}
-              showBackgroundWorkspaces={settings.showBackgroundWorkspaces}
-              showStatusText={settings.showStatusText}
-              showBranch={settings.showBranch}
-              showDiffStat={settings.showDiffStat}
-              showLabels={settings.showLabels}
-              collapsed={collapsedProjectSet.has(projectRef.key)}
-              renamingWorkspaceKey={renamingWorkspaceKey}
-              onOpenWorkspace={handleOpenWorkspace}
-              onOpenProject={handleOpenProject}
-              onFinishWorkspaceRename={handleFinishWorkspaceRename}
-              onDragStart={closeMenus}
-              onToggleCollapse={toggleProjectCollapse}
-              onOpenProjectMenu={handleOpenProjectMenu}
-              onOpenWorkspaceMenu={handleOpenWorkspaceMenu}
-              onReorderProject={handleReorderProject}
-              onReorderWorkspaces={handleReorderWorkspaces}
-              onDragProjectChange={setDraggingProjectKey}
-            />
-          ))
-        ) : (
-          <View style={staticStyles.emptyBox}>
-            <Icon name="FolderOpen" size={20} color={theme.colors.foregroundMuted} />
-            <Text style={[staticStyles.emptyTitle, { color: theme.colors.foreground }]}>
-              {activeCustomTab ? `"${activeCustomTab.name}" is empty` : "No projects yet"}
-            </Text>
-            <Text style={[staticStyles.emptyHint, { color: theme.colors.foregroundMuted }]}>
-              {activeCustomTab
-                ? "Drag a project onto this tab, or open a project’s menu to move it here."
-                : "Add a project in Paseo and it will appear in Unassigned."}
-            </Text>
-          </View>
-        )}
-      </ScrollView>
+        <ScrollView style={staticStyles.listScroll} contentContainerStyle={staticStyles.listContent}>
+          {pinnedWorkspaces.length > 0 ? (
+            <View style={staticStyles.pinnedSection}>
+              <View style={[staticStyles.sectionHeader, { minHeight: metrics.headerMinHeight }]}>
+                <Text accessibilityRole="header" style={[staticStyles.sectionHeaderTitle, text.smMuted]}>
+                  {t("sidebar.pinned")}
+                </Text>
+              </View>
+              {pinnedWorkspaces.map((workspaceRef) => (
+                <WorkspaceRow
+                  key={workspaceRef.key}
+                  reference={workspaceRef}
+                  isSelected={activeWorkspaceKey === workspaceRef.key}
+                  nowMs={activeNowMs}
+                  showProjectContext
+                  hostLabel={
+                    shouldShowHostBadge ? (hostLabelById.get(workspaceRef.hostId) ?? null) : null
+                  }
+                  isRenaming={renamingWorkspaceKey === workspaceRef.key}
+                />
+              ))}
+            </View>
+          ) : null}
 
-      <CreateTabModal
-        open={createTabOpen}
-        targetProjectName={createTabForProject?.name ?? null}
-        theme={theme}
-        saving={hostSettings.saving}
-        onOpenChange={handleCreateTabOpenChange}
-        onCreate={handleCreateTab}
-      />
+          {groupedUnassignedProjects ? (
+            groupedUnassignedProjects.map((group) => (
+              <View key={group.hostId}>
+                <View style={staticStyles.hostGroupHeader}>
+                  <Icon
+                    name="Server"
+                    size={metrics.smallIconSize}
+                    color={theme.colors.foregroundMuted}
+                  />
+                  <Text accessibilityRole="header" numberOfLines={1} style={[staticStyles.hostGroupTitle, text.smMuted]}>
+                    {group.label}
+                  </Text>
+                </View>
+                {group.projects.map((projectRef) =>
+                  renderProjectSection(
+                    projectRef,
+                    settings.showHostBadge === "always",
+                    `${effectiveActiveTabId}\0${group.hostId}`,
+                  ),
+                )}
+              </View>
+            ))
+          ) : activeProjects.length > 0 ? (
+            activeProjects.map((projectRef) => renderProjectSection(projectRef, shouldShowHostBadge))
+          ) : shouldShowEmptyState({
+              activeProjectCount: activeProjects.length,
+              showNoProjectSection,
+              pinnedCount: pinnedWorkspaces.length,
+            }) ? (
+            <View style={staticStyles.emptyBox}>
+              <Icon name="FolderOpen" size={20} color={theme.colors.foregroundMuted} />
+              <Text style={[staticStyles.emptyTitle, text.base]}>
+                {activeCustomTab
+                  ? t("sidebar.emptyTabTitle", { name: activeCustomTab.name })
+                  : t("sidebar.noProjectsTitle")}
+              </Text>
+              <Text style={[staticStyles.emptyHint, text.tabMuted]}>
+                {t(activeCustomTab ? "sidebar.emptyTabHint" : "sidebar.noProjectsHint")}
+              </Text>
+            </View>
+          ) : null}
 
-      <ManageTabModal
-        tab={managingTab}
-        tabIndex={managingTabIndex}
-        tabCount={settings.tabs.length}
-        theme={theme}
-        saving={hostSettings.saving}
-        onClose={handleCloseManageTab}
-        onRename={handleRenameTab}
-        onMove={handleMoveTab}
-        onDelete={handleDeleteTab}
-      />
+          {showNoProjectSection ? (
+            <View
+              style={
+                noProjectCollapsed
+                  ? undefined
+                  : { paddingBottom: metrics.projectBlockPaddingBottom }
+              }
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t(
+                  noProjectCollapsed ? "sidebar.expandSectionA11y" : "sidebar.collapseSectionA11y",
+                  { name: t("sidebar.noProject") },
+                )}
+                onPress={() => actions.toggleProjectCollapse(NO_PROJECT_SECTION_KEY)}
+                style={[
+                  staticStyles.noProjectHeader,
+                  { minHeight: metrics.headerMinHeight, paddingVertical: metrics.projectPaddingVertical },
+                ]}
+              >
+                <Icon name="FolderOff" size={metrics.iconSize} color={theme.colors.foregroundMuted} />
+                <Text numberOfLines={1} style={[staticStyles.noProjectTitle, text.baseMuted]}>
+                  {t("sidebar.noProject")}
+                </Text>
+                <Icon
+                  name={noProjectCollapsed ? "ChevronRight" : "ChevronDown"}
+                  size={metrics.smallIconSize}
+                  color={theme.colors.foregroundMuted}
+                />
+              </Pressable>
 
-      <ProjectContextMenu
-        target={projectMenuTarget}
-        currentTabId={
-          projectMenuTarget
-            ? resolveAssignedTabIdFromSet(
-                projectMenuTarget.ref.key,
-                settings.assignments,
-                validTabIds,
-              )
-            : UNASSIGNED_TAB_ID
-        }
-        tabs={settings.tabs}
-        projectIndex={projectMenuIndex}
-        projectCount={activeProjects.length}
-        theme={theme}
-        compact={layout.compact}
-        saving={hostSettings.saving}
-        onClose={handleCloseProjectMenu}
-        onNewWorkspace={handleOpenProject}
-        onAssignTab={handleAssignProject}
-        onCreateTabForProject={handleCreateTabForProject}
-        onMovePosition={handleMoveProjectPosition}
-      />
+              {!noProjectCollapsed
+                ? orderedStandaloneWorkspaces.map((workspaceRef) => (
+                    <WorkspaceRow
+                      key={workspaceRef.key}
+                      reference={workspaceRef}
+                      projectKey={NO_PROJECT_SECTION_KEY}
+                      isSelected={activeWorkspaceKey === workspaceRef.key}
+                      nowMs={activeNowMs}
+                      hostLabel={
+                        shouldShowHostBadge
+                          ? (hostLabelById.get(workspaceRef.hostId) ?? null)
+                          : null
+                      }
+                      draggable
+                      reorderContext={standaloneReorderContext}
+                      isRenaming={renamingWorkspaceKey === workspaceRef.key}
+                      onReorderWorkspace={actions.reorderStandaloneWorkspace}
+                    />
+                  ))
+                : null}
+            </View>
+          ) : null}
+        </ScrollView>
 
-      <WorkspaceContextMenu
-        target={workspaceMenuTarget}
-        theme={theme}
-        compact={layout.compact}
-        onClose={handleCloseWorkspaceMenu}
-        onStartRename={handleStartWorkspaceRename}
-      />
+        {activeMenu?.kind === "project" ? (
+          <ProjectContextMenu
+            target={activeMenu.target}
+            currentTabId={resolveAssignedTabIdFromSet(
+              activeMenu.target.ref.key,
+              settings.assignments,
+              validTabIds,
+            )}
+            tabs={settings.tabs}
+            projectIndex={projectMenuGroupKeys.indexOf(activeMenu.target.ref.key)}
+            projectCount={projectMenuGroupKeys.length}
+            activeWorkspaceKey={activeWorkspaceKey}
+            showBackgroundWorkspaces={settings.showBackgroundWorkspaces}
+            saving={hostSettings.saving}
+            onClose={actions.closeMenu}
+            onNewWorkspace={actions.openProject}
+            onOpenArchiveDone={(project) => setActiveModal({ kind: "archive-done", ...project })}
+            onAssignTab={actions.assignProject}
+            onCreateTabForProject={(forProject) => setActiveModal({ kind: "create-tab", forProject })}
+            onMovePosition={async (projectKey, direction) => {
+              const scopedKeys = getProjectReorderGroupKeys({
+                projectKey,
+                activeProjects,
+                groupedProjects: groupedUnassignedProjects,
+              });
+              const reorderedScoped = moveKeyInList(scopedKeys, projectKey, direction);
+              if (reorderedScoped) {
+                const nextOrder = applyScopedProjectOrder({
+                  allTabProjectKeys: activeProjects.map((r) => r.key),
+                  scopedGroupKeys: scopedKeys,
+                  reorderedGroupKeys: reorderedScoped,
+                });
+                await enqueueHostSave((cur) =>
+                  setProjectOrderForTab(cur, effectiveActiveTabId, nextOrder),
+                );
+              }
+            }}
+          />
+        ) : activeMenu?.kind === "workspace" ? (
+          <WorkspaceContextMenu
+            target={activeMenu.target}
+            savedProjectWorkspaceOrder={
+              activeMenu.target.reorderContext
+                ? settings.workspaceOrderByProject[activeMenu.target.reorderContext.projectKey]
+                : undefined
+            }
+            saving={hostSettings.saving}
+            onClose={actions.closeMenu}
+            onStartRename={(ref) => {
+              if (Platform.OS === "web" && !layout.compact) setRenamingWorkspaceKey(ref.key);
+              else setActiveModal({ kind: "rename", ref });
+            }}
+            onMoveWorkspacePosition={async (projectKey, workspaceKey, orderedKeys, direction) => {
+              const nextOrder = moveKeyInList(orderedKeys, workspaceKey, direction);
+              if (nextOrder) {
+                await enqueueHostSave((cur) =>
+                  setWorkspaceOrderForProject(cur, projectKey, nextOrder),
+                );
+              }
+            }}
+          />
+        ) : null}
 
-      <RenameWorkspaceModal
-        reference={renameModalWorkspaceRef}
-        theme={theme}
-        onClose={handleCloseRenameModal}
-      />
-    </View>
+        {activeModal?.kind === "create-tab" ? (
+          <TabModal
+            tab={null}
+            targetProjectName={activeModal.forProject?.name ?? null}
+            saving={hostSettings.saving}
+            onClose={actions.closeModal}
+            onCreate={async (name, appearance) => {
+              const targetProject = activeModal.forProject;
+              let createdTab: WorkspaceTab | null = null;
+              const ok = await enqueueHostSave((cur) => {
+                const created = addWorkspaceTab(cur, name, appearance);
+                if (!created) return null;
+                createdTab = created.tab;
+                return targetProject
+                  ? assignProjectToTab(created.next, targetProject.ref.key, created.tab.id)
+                  : created.next;
+              });
+              if (ok && createdTab) {
+                const resolvedTab = createdTab as WorkspaceTab;
+                setActiveModal(null);
+                actions.persistActiveTab(resolvedTab.id);
+                if (targetProject) {
+                  toast.show(t("sidebar.movedProjectToast", { name: resolvedTab.name }), {
+                    variant: "success",
+                  });
+                }
+              }
+            }}
+          />
+        ) : activeModal?.kind === "manage-tab" && managingTab ? (
+          <TabModal
+            tab={managingTab}
+            tabIndex={managingTabIndex}
+            tabCount={settings.tabs.length}
+            saving={hostSettings.saving}
+            onClose={actions.closeModal}
+            onSave={async (tabId, patch) => {
+              if (await enqueueHostSave((cur) => updateWorkspaceTab(cur, tabId, patch))) {
+                setActiveModal(null);
+              }
+            }}
+            onMove={async (tabId, direction) => {
+              await enqueueHostSave((cur) => moveWorkspaceTab(cur, tabId, direction));
+            }}
+            onDelete={async (tabId) => {
+              if (await enqueueHostSave((cur) => deleteWorkspaceTab(cur, tabId))) {
+                setActiveModal(null);
+                if (effectiveActiveTabId === tabId) actions.persistActiveTab(UNASSIGNED_TAB_ID);
+              }
+            }}
+          />
+        ) : activeModal?.kind === "rename" ? (
+          <RenameWorkspaceModal reference={activeModal.ref} onClose={actions.closeModal} />
+        ) : activeModal?.kind === "quick-archive" ? (
+          <ConfirmArchiveWorkspaceModal target={activeModal} onClose={actions.closeModal} />
+        ) : activeModal?.kind === "archive-done" ? (
+          <ArchiveDoneWorkspacesModal
+            target={activeModal}
+            activeWorkspaceKey={activeWorkspaceKey}
+            showBackgroundWorkspaces={settings.showBackgroundWorkspaces}
+            onClose={actions.closeModal}
+          />
+        ) : null}
+      </View>
+    </SidebarContext.Provider>
   );
 }

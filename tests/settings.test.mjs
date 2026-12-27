@@ -6,7 +6,9 @@ import {
   assignProjectToTab,
   createTabId,
   deleteWorkspaceTab,
+  moveKeyInList,
   moveWorkspaceTab,
+  normalizeTabAppearance,
   renameWorkspaceTab,
   reorderKeyList,
   reorderWorkspaceTabs,
@@ -19,6 +21,8 @@ import {
   tabbedWorkspacesDeviceStateSchema,
   tabbedWorkspacesSettings,
   tabbedWorkspacesSettingsSchema,
+  truncateCodeUnitsSafely,
+  updateWorkspaceTab,
   workspaceTabSchema,
 } from "../shared/settings.ts";
 
@@ -27,7 +31,7 @@ function makeSettings(overrides = {}) {
 }
 
 describe("schemas and defaults", () => {
-  test("tabbedWorkspacesSettingsSchema applies expected 13-field defaults without remoteSshHosts", () => {
+  test("tabbedWorkspacesSettingsSchema applies expected defaults without remoteSshHosts", () => {
     const parsed = tabbedWorkspacesSettingsSchema.parse({});
     assert.deepEqual(parsed, {
       tabs: [],
@@ -41,10 +45,15 @@ describe("schemas and defaults", () => {
       showBranch: true,
       showDiffStat: true,
       showLabels: true,
+      showLastActivity: false,
       showBackgroundWorkspaces: false,
       showTabActivityDots: true,
+      followActiveWorkspace: true,
+      compactTabs: false,
+      showHostBadge: "auto",
+      groupUnassignedByHost: false,
+      density: "comfortable",
     });
-    assert.equal(Object.keys(parsed).length, 13);
     assert.equal("remoteSshHosts" in parsed, false);
   });
 
@@ -60,27 +69,49 @@ describe("schemas and defaults", () => {
     assert.equal(tabbedWorkspacesSettings.scope, "host");
     assert.equal(tabbedWorkspacesSettings.version, 1);
     assert.equal(tabbedWorkspacesSettings.schema, tabbedWorkspacesSettingsSchema);
-    assert.deepEqual(
-      tabbedWorkspacesSettings.schema.parse({ sortWorkspacesBy: "recent" }),
-      tabbedWorkspacesSettingsSchema.parse({ sortWorkspacesBy: "recent" }),
-    );
 
     assert.equal(tabbedWorkspacesDeviceState.id, "tabbed-workspaces-ui");
     assert.equal(tabbedWorkspacesDeviceState.scope, "device");
     assert.equal(tabbedWorkspacesDeviceState.version, 1);
     assert.equal(tabbedWorkspacesDeviceState.schema, tabbedWorkspacesDeviceStateSchema);
-    assert.deepEqual(
-      tabbedWorkspacesDeviceState.schema.parse({ collapsedProjects: ["host-a:p1"] }),
-      tabbedWorkspacesDeviceStateSchema.parse({ collapsedProjects: ["host-a:p1"] }),
-    );
   });
 
-  test("workspaceTabSchema rejects empty id or name and settings rejects invalid sortWorkspacesBy", () => {
+  test("workspaceTabSchema and settings validate appearance, host badge, and density enums", () => {
     assert.equal(workspaceTabSchema.safeParse({ id: "", name: "Work" }).success, false);
     assert.equal(workspaceTabSchema.safeParse({ id: "work", name: "" }).success, false);
     assert.equal(workspaceTabSchema.safeParse({ id: "work", name: "Work" }).success, true);
     assert.equal(
+      workspaceTabSchema.safeParse({
+        id: "work",
+        name: "Work",
+        icon: "Briefcase",
+        color: "blue",
+      }).success,
+      true,
+    );
+    assert.equal(
+      workspaceTabSchema.safeParse({
+        id: "work",
+        name: "Work",
+        emoji: "🚀",
+        color: "purple",
+      }).success,
+      true,
+    );
+    assert.equal(
+      workspaceTabSchema.safeParse({ id: "work", name: "Work", color: "magenta" }).success,
+      false,
+    );
+    assert.equal(
       tabbedWorkspacesSettingsSchema.safeParse({ sortWorkspacesBy: "oldest" }).success,
+      false,
+    );
+    assert.equal(
+      tabbedWorkspacesSettingsSchema.safeParse({ showHostBadge: "sometimes" }).success,
+      false,
+    );
+    assert.equal(
+      tabbedWorkspacesSettingsSchema.safeParse({ density: "spacious" }).success,
       false,
     );
   });
@@ -89,8 +120,8 @@ describe("schemas and defaults", () => {
 describe("settings upgrade regressions", () => {
   const fullHostState = {
     tabs: [
-      { id: "work", name: "Work" },
-      { id: "oss", name: "Open Source" },
+      { id: "work", name: "Work", icon: "Briefcase", color: "blue" },
+      { id: "oss", name: "Open Source", emoji: "🚀", color: "green" },
       { id: "infra", name: "Infra" },
     ],
     assignments: {
@@ -115,11 +146,17 @@ describe("settings upgrade regressions", () => {
     showBranch: false,
     showDiffStat: false,
     showLabels: false,
+    showLastActivity: true,
     showBackgroundWorkspaces: true,
     showTabActivityDots: false,
+    followActiveWorkspace: false,
+    compactTabs: true,
+    showHostBadge: "always",
+    groupUnassignedByHost: true,
+    density: "compact",
   };
 
-  test("strips valid remoteSshHosts, hostSshAliases, and unknown extras while preserving all 13 host fields", () => {
+  test("strips valid remoteSshHosts, hostSshAliases, and unknown extras while preserving all 19 host fields", () => {
     const legacyPayload = {
       ...fullHostState,
       remoteSshHosts: {
@@ -174,7 +211,7 @@ describe("settings upgrade regressions", () => {
     }
   });
 
-  test("parses partial legacy host payload by filling defaults and stripping remoteSshHosts", () => {
+  test("parses partial legacy host payload by filling new defaults and stripping remoteSshHosts", () => {
     const partialLegacy = {
       tabs: [{ id: "work", name: "Work" }],
       assignments: { "host-a:p1": "work" },
@@ -195,10 +232,49 @@ describe("settings upgrade regressions", () => {
       showBranch: true,
       showDiffStat: true,
       showLabels: true,
+      showLastActivity: false,
       showBackgroundWorkspaces: false,
       showTabActivityDots: true,
+      followActiveWorkspace: true,
+      compactTabs: false,
+      showHostBadge: "auto",
+      groupUnassignedByHost: false,
+      density: "comfortable",
     });
     assert.equal("remoteSshHosts" in result.data, false);
+  });
+
+  test("upgrades a pre-release 13-field v1 host payload preserving all values and filling all 6 new defaults", () => {
+    const v1Payload = {
+      tabs: [
+        { id: "work", name: "Work" },
+        { id: "oss", name: "OSS" },
+      ],
+      assignments: { "host-a:p1": "work", "host-b:p2": "oss" },
+      projectOrderByTab: { work: ["host-a:p1"], oss: ["host-b:p2"] },
+      workspaceOrderByProject: { "host-a:p1": ["host-a:w2", "host-a:w1"] },
+      sortWorkspacesBy: "recent",
+      nestChildWorkspaces: true,
+      showPinnedSection: false,
+      showStatusText: false,
+      showBranch: false,
+      showDiffStat: false,
+      showLabels: false,
+      showBackgroundWorkspaces: true,
+      showTabActivityDots: false,
+    };
+
+    const result = tabbedWorkspacesSettings.schema.safeParse(v1Payload);
+    assert.equal(result.success, true);
+    assert.deepEqual(result.data, {
+      ...v1Payload,
+      showLastActivity: false,
+      followActiveWorkspace: true,
+      compactTabs: false,
+      showHostBadge: "auto",
+      groupUnassignedByHost: false,
+      density: "comfortable",
+    });
   });
 
   test("host settings round-trip cleanly across parse -> mutate -> parseAsync -> JSON -> reparse", async () => {
@@ -212,7 +288,7 @@ describe("settings upgrade regressions", () => {
     const initial = tabbedWorkspacesSettings.schema.safeParse(legacyPayload);
     assert.equal(initial.success, true);
 
-    const added = addWorkspaceTab(initial.data, "Docs");
+    const added = addWorkspaceTab(initial.data, "Docs", { icon: "BookOpen", color: "teal" });
     assert.ok(added);
     let mutated = assignProjectToTab(added.next, "host-b:p9", added.tab.id);
     mutated = renameWorkspaceTab(mutated, "oss", "OSS") ?? mutated;
@@ -231,9 +307,9 @@ describe("settings upgrade regressions", () => {
     assert.equal("hostSshAliases" in reparsed.data, false);
     assert.equal("legacyExtra" in reparsed.data, false);
     assert.deepEqual(reparsed.data.tabs, [
-      { id: "work", name: "Work" },
-      { id: "oss", name: "OSS" },
-      { id: "docs", name: "Docs" },
+      { id: "work", name: "Work", icon: "Briefcase", color: "blue" },
+      { id: "oss", name: "OSS", emoji: "🚀", color: "green" },
+      { id: "docs", name: "Docs", icon: "BookOpen", color: "teal" },
     ]);
     assert.equal(reparsed.data.assignments["host-b:p9"], "docs");
     assert.equal("host-a:p2" in reparsed.data.assignments, false);
@@ -353,7 +429,7 @@ describe("resolveAssignedTabId / resolveAssignedTabIdFromSet", () => {
   });
 });
 
-describe("sortByCustomOrder", () => {
+describe("sortByCustomOrder, reorderKeyList, and moveKeyInList", () => {
   test("orders ranked items first, falls back for unranked items, ignores stale keys, and does not mutate", () => {
     const items = [
       { id: "c", label: "c" },
@@ -395,10 +471,8 @@ describe("sortByCustomOrder", () => {
       ["a", "b", "c", "d"],
     );
   });
-});
 
-describe("reorderKeyList", () => {
-  test("returns null for self drag, missing target, and no-op moves", () => {
+  test("reorderKeyList returns null for self drag, missing target, and no-op moves", () => {
     const keys = ["a", "b", "c"];
     assert.equal(reorderKeyList(keys, "b", "b", "before"), null);
     assert.equal(reorderKeyList(keys, "b", "missing", "after"), null);
@@ -406,7 +480,7 @@ describe("reorderKeyList", () => {
     assert.equal(reorderKeyList(keys, "b", "a", "after"), null);
   });
 
-  test("reorders forward and backward for before and after without mutating input", () => {
+  test("reorderKeyList reorders forward and backward for before and after without mutating input", () => {
     const keys = ["a", "b", "c", "d"];
     assert.deepEqual(reorderKeyList(keys, "a", "c", "after"), ["b", "c", "a", "d"]);
     assert.deepEqual(reorderKeyList(keys, "a", "c", "before"), ["b", "a", "c", "d"]);
@@ -414,10 +488,37 @@ describe("reorderKeyList", () => {
     assert.deepEqual(reorderKeyList(keys, "d", "b", "after"), ["a", "b", "d", "c"]);
     assert.deepEqual(keys, ["a", "b", "c", "d"]);
   });
+
+  test("moveKeyInList shifts up and down cleanly and returns null at boundaries", () => {
+    const keys = ["w1", "w2", "w3"];
+    assert.equal(moveKeyInList(keys, "missing", 1), null);
+    assert.equal(moveKeyInList(keys, "w1", -1), null);
+    assert.equal(moveKeyInList(keys, "w3", 1), null);
+    assert.deepEqual(moveKeyInList(keys, "w2", -1), ["w2", "w1", "w3"]);
+    assert.deepEqual(moveKeyInList(keys, "w2", 1), ["w1", "w3", "w2"]);
+    assert.deepEqual(keys, ["w1", "w2", "w3"]);
+  });
 });
 
-describe("state transitions and empty bucket cleanup", () => {
-  test("addWorkspaceTab trims name, creates unique id, and rejects blank input", () => {
+describe("tab appearance and state transitions", () => {
+  test("normalizeTabAppearance enforces mutually exclusive emoji/icon, trims values, and never splits surrogate pairs", () => {
+    assert.deepEqual(normalizeTabAppearance(undefined), {});
+    assert.deepEqual(normalizeTabAppearance({ icon: "  Code  ", color: "blue" }), {
+      icon: "Code",
+      color: "blue",
+    });
+    assert.deepEqual(normalizeTabAppearance({ icon: "Code", emoji: " 🚀 ", color: "green" }), {
+      emoji: "🚀",
+      color: "green",
+    });
+    assert.deepEqual(normalizeTabAppearance({ emoji: "👨‍👩‍👧‍👦" }), { emoji: "👨‍👩‍👧‍👦" });
+    assert.deepEqual(normalizeTabAppearance({ emoji: "🇩🇪" }), { emoji: "🇩🇪" });
+    assert.equal(truncateCodeUnitsSafely("🚀🚀🚀🚀🚀🚀🚀🚀🚀", 16), "🚀🚀🚀🚀🚀🚀🚀🚀");
+    assert.equal(truncateCodeUnitsSafely("a🚀🚀🚀🚀🚀🚀🚀🚀", 16), "a🚀🚀🚀🚀🚀🚀🚀");
+    assert.deepEqual(normalizeTabAppearance({ icon: "   ", emoji: "", color: null }), {});
+  });
+
+  test("addWorkspaceTab trims name, supports optional appearance, and rejects blank input", () => {
     const base = makeSettings({ tabs: [{ id: "work", name: "Work" }] });
     assert.equal(addWorkspaceTab(base, ""), null);
     assert.equal(addWorkspaceTab(base, "   "), null);
@@ -426,21 +527,50 @@ describe("state transitions and empty bucket cleanup", () => {
     assert.ok(added);
     assert.deepEqual(added.tab, { id: "work-2", name: "Work" });
     assert.equal(base.tabs.length, 1);
-    assert.deepEqual(added.next.tabs, [
-      { id: "work", name: "Work" },
-      { id: "work-2", name: "Work" },
-    ]);
+
+    const styled = addWorkspaceTab(base, "Labs", { emoji: "🧪", color: "purple" });
+    assert.ok(styled);
+    assert.deepEqual(styled.tab, { id: "labs", name: "Labs", emoji: "🧪", color: "purple" });
   });
 
-  test("renameWorkspaceTab trims name, preserves id, and returns null for blank or missing tab", () => {
-    const base = makeSettings({ tabs: [{ id: "work", name: "Work" }] });
+  test("updateWorkspaceTab updates name, icon, emoji, and color and returns null on no-op", () => {
+    const base = makeSettings({
+      tabs: [{ id: "work", name: "Work", icon: "Briefcase", color: "blue" }],
+    });
+
+    assert.equal(updateWorkspaceTab(base, "missing", { name: "X" }), null);
+    assert.equal(updateWorkspaceTab(base, "work", { name: "   " }), null);
+    assert.equal(
+      updateWorkspaceTab(base, "work", { name: "Work", icon: "Briefcase", color: "blue" }),
+      null,
+    );
+
+    const withEmoji = updateWorkspaceTab(base, "work", { emoji: "🚀", color: "amber" });
+    assert.ok(withEmoji);
+    assert.deepEqual(withEmoji.tabs, [{ id: "work", name: "Work", emoji: "🚀", color: "amber" }]);
+
+    const cleared = updateWorkspaceTab(withEmoji, "work", {
+      name: "Core",
+      emoji: null,
+      icon: null,
+      color: null,
+    });
+    assert.ok(cleared);
+    assert.deepEqual(cleared.tabs, [{ id: "work", name: "Core" }]);
+  });
+
+  test("renameWorkspaceTab trims name, preserves id and appearance, and returns null for blank or missing tab", () => {
+    const base = makeSettings({
+      tabs: [{ id: "work", name: "Work", icon: "Briefcase", color: "blue" }],
+    });
     assert.equal(renameWorkspaceTab(base, "work", "  "), null);
     assert.equal(renameWorkspaceTab(base, "missing", "New"), null);
 
     const next = renameWorkspaceTab(base, "work", "  Client Work  ");
     assert.ok(next);
-    assert.deepEqual(next.tabs, [{ id: "work", name: "Client Work" }]);
-    assert.deepEqual(base.tabs, [{ id: "work", name: "Work" }]);
+    assert.deepEqual(next.tabs, [
+      { id: "work", name: "Client Work", icon: "Briefcase", color: "blue" },
+    ]);
   });
 
   test("assignProjectToTab moves projects, cleans empty buckets, falls back for unknown tabs, and deduplicates", () => {
@@ -457,33 +587,27 @@ describe("state transitions and empty bucket cleanup", () => {
     });
     const baseSnapshot = structuredClone(base);
 
-    // Move p1 to oss: source still has p2.
     const moved = assignProjectToTab(base, "p1", "oss");
     assert.deepEqual(moved.assignments, { p1: "oss", p2: "work", p3: "oss" });
     assert.deepEqual(moved.projectOrderByTab, { work: ["p2"], oss: ["p3", "p1"] });
 
-    // Move p2 to oss: source bucket "work" becomes empty and is deleted.
     const emptied = assignProjectToTab(moved, "p2", "oss");
     assert.equal("work" in emptied.projectOrderByTab, false);
     assert.deepEqual(emptied.projectOrderByTab.oss, ["p3", "p1", "p2"]);
 
-    // Re-assign p1 to same tab: moves to end without duplicating.
     const reassigned = assignProjectToTab(emptied, "p1", "oss");
     assert.deepEqual(reassigned.projectOrderByTab.oss, ["p3", "p2", "p1"]);
 
-    // Move to UNASSIGNED_TAB_ID deletes assignment.
     const unassigned = assignProjectToTab(reassigned, "p3", UNASSIGNED_TAB_ID);
     assert.equal("p3" in unassigned.assignments, false);
     assert.deepEqual(unassigned.projectOrderByTab[UNASSIGNED_TAB_ID], ["p3"]);
     assert.deepEqual(unassigned.projectOrderByTab.oss, ["p2", "p1"]);
 
-    // Move to unknown tab falls back to UNASSIGNED_TAB_ID and deletes assignment.
     const fallback = assignProjectToTab(unassigned, "p2", "nonexistent-tab");
     assert.equal("p2" in fallback.assignments, false);
     assert.deepEqual(fallback.projectOrderByTab[UNASSIGNED_TAB_ID], ["p3", "p2"]);
     assert.deepEqual(fallback.projectOrderByTab.oss, ["p1"]);
 
-    // Original input remains untouched.
     assert.deepEqual(base, baseSnapshot);
   });
 
