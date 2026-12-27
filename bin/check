@@ -51,8 +51,8 @@ run_bg() {
 }
 
 run_bg audit "npm run audit" node ./scripts/audit-plugin.mjs .
-run_bg typecheck "npm run typecheck" ./node_modules/.bin/tsc --noEmit
-run_bg test "npm run test" node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test tests/*.test.mjs
+run_bg typecheck "npm run typecheck" ./node_modules/.bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc-check.tsbuildinfo
+run_bg test "npm run test" node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-ts-loader.mjs --test --test-concurrency=9 tests/*.test.mjs
 
 failed=0
 for i in "${!pids[@]}"; do
