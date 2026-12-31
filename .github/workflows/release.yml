@@ -24,7 +24,7 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Verify release identity
-        run: node -e 'const { name, version } = require("./package.json"); if (name !== "@presswow/paseo-tabbed-workspaces" || typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || process.env.GITHUB_REF !== `refs/tags/v${version}`) throw new Error("Expected stable vX.Y.Z tag matching package");'
+        run: node -e 'const { name, version } = require("./package.json"); if (name !== "@presswow/paseo-tabbed-sidebar" || typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || process.env.GITHUB_REF !== `refs/tags/v${version}`) throw new Error("Expected stable vX.Y.Z tag matching package");'
       - run: npm publish --access public --provenance --ignore-scripts
 
   release:
@@ -40,5 +40,5 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --notes "Group projects across connected Paseo hosts into custom sidebar tabs and switch between them with keyboard shortcuts. [View Tabbed Workspaces $version on npm](https://www.npmjs.com/package/@presswow/paseo-tabbed-workspaces/v/$version)." \
+              --notes "Group projects across connected Paseo hosts into custom sidebar tabs and switch between them with keyboard shortcuts. [View Tabbed Sidebar $version on npm](https://www.npmjs.com/package/@presswow/paseo-tabbed-sidebar/v/$version)." \
               --generate-notes

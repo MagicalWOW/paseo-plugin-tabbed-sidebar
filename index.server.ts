@@ -1,7 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { tabbedWorkspacesSettings } from "./shared/settings";
+import { tabbedSidebarSettings } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext) {
-  server.registerSettings(tabbedWorkspacesSettings);
+  server.registerSettings(tabbedSidebarSettings);
   return () => {};
 }

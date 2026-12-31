@@ -1,8 +1,4 @@
-import {
-  type PluginSurfaceProps,
-  useSettings,
-  useTranslation,
-} from "@getpaseo/plugin/client";
+import { type PluginSurfaceProps, useSettings, useTranslation } from "@getpaseo/plugin/client";
 import {
   Icon,
   SettingsAction,
@@ -20,8 +16,8 @@ import {
   addWorkspaceTab,
   deleteWorkspaceTab,
   moveWorkspaceTab,
-  type TabbedWorkspacesSettings,
-  tabbedWorkspacesSettings,
+  type TabbedSidebarSettings,
+  tabbedSidebarSettings,
 } from "../shared/settings";
 import { computeSidebarTypography, resolveTabColorHex } from "./theme-metrics";
 import { messages } from "./translations";
@@ -60,22 +56,23 @@ const staticStyles = StyleSheet.create({
   disabledOpacity: { opacity: 0.4 },
 });
 
-export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceProps) {
+export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const { t } = useTranslation(messages);
-  const settings = useSettings(tabbedWorkspacesSettings);
+  const settings = useSettings(tabbedSidebarSettings);
   const toast = useToast();
   const [newTabDraft, setNewTabDraft] = useState("");
   const [inputResetKey, setInputResetKey] = useState(0);
   const typography = useMemo(() => computeSidebarTypography(theme), [theme]);
 
+  const assignments = settings.status === "ready" ? settings.values.assignments : null;
   const assignedCountsByTab = useMemo(() => {
     const counts = new Map<string, number>();
-    if (settings.status !== "ready") return counts;
-    for (const tabId of Object.values(settings.values.assignments)) {
+    if (!assignments) return counts;
+    for (const tabId of Object.values(assignments)) {
       counts.set(tabId, (counts.get(tabId) ?? 0) + 1);
     }
     return counts;
-  }, [settings.status === "ready" ? settings.values.assignments : null]);
+  }, [assignments]);
 
   if (settings.status !== "ready") {
     return (
@@ -83,20 +80,13 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
         <SettingsCard>
           {settings.status === "loading" ? (
             <SettingsRow label={t("settings.loading")} />
-          ) : settings.status === "error" ? (
-            <SettingsAction
-              label={t("settings.loadError")}
-              hint={settings.error}
-              actionLabel={t("settings.retry")}
-              onPress={() => void settings.reload()}
-            />
           ) : (
             <SettingsAction
-              label={t("settings.invalidTitle")}
+              label={t(settings.status === "error" ? "settings.loadError" : "settings.invalidTitle")}
               hint={settings.error}
-              actionLabel={t("settings.resetToDefaults")}
-              disabled={settings.saving}
-              onPress={() => void settings.reset()}
+              actionLabel={t(settings.status === "error" ? "settings.retry" : "settings.resetToDefaults")}
+              disabled={settings.status === "invalid" && settings.saving}
+              onPress={() => void (settings.status === "error" ? settings.reload() : settings.reset())}
             />
           )}
         </SettingsCard>
@@ -108,10 +98,7 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
   const compact = layout.compact;
   const buttonFontSize = compact ? typography.tab : typography.sm;
 
-  async function saveNext(
-    next: TabbedWorkspacesSettings,
-    successMessage?: string,
-  ): Promise<boolean> {
+  async function saveNext(next: TabbedSidebarSettings, successMessage?: string): Promise<boolean> {
     const ok = await settings.save(next, revision);
     if (ok && successMessage) toast.show(successMessage, { variant: "success" });
     return ok;
@@ -125,6 +112,22 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
       value={values[key]}
       disabled={saving}
       onValueChange={(value) => void saveNext({ ...values, [key]: value })}
+    />
+  );
+
+  const renderSelect = <K extends "sortWorkspacesBy" | "density" | "showHostBadge">(
+    field: K,
+    label: string,
+    hint: string,
+    options: readonly { label: string; value: TabbedSidebarSettings[K] }[],
+  ) => (
+    <SettingsSelect
+      label={label}
+      hint={hint}
+      value={values[field]}
+      options={options}
+      disabled={saving}
+      onValueChange={(nextValue) => void saveNext({ ...values, [field]: nextValue })}
     />
   );
 
@@ -147,12 +150,7 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
         disabled ? staticStyles.disabledOpacity : null,
       ]}
     >
-      <Text
-        style={{
-          fontSize: buttonFontSize,
-          color: danger ? theme.colors.statusDanger : theme.colors.foreground,
-        }}
-      >
+      <Text style={{ fontSize: buttonFontSize, color: danger ? theme.colors.statusDanger : theme.colors.foreground }}>
         {label}
       </Text>
     </Pressable>
@@ -172,47 +170,26 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
 
       <SettingsSection title={t("settings.workspaceDisplay")}>
         <SettingsCard>
-          <SettingsSelect
-            label={t("settings.sortWorkspaces.label")}
-            hint={t("settings.sortWorkspaces.hint")}
-            value={values.sortWorkspacesBy}
-            options={[
-              { label: t("settings.sortWorkspaces.custom"), value: "custom" },
-              { label: t("settings.sortWorkspaces.recent"), value: "recent" },
-              { label: t("settings.sortWorkspaces.name"), value: "name" },
-            ]}
-            disabled={saving}
-            onValueChange={(sortWorkspacesBy) => void saveNext({ ...values, sortWorkspacesBy })}
-          />
-          <SettingsSelect
-            label={t("settings.density.label")}
-            hint={t("settings.density.hint")}
-            value={values.density}
-            options={[
-              { label: t("settings.density.compact"), value: "compact" },
-              { label: t("settings.density.comfortable"), value: "comfortable" },
-            ]}
-            disabled={saving}
-            onValueChange={(density) => void saveNext({ ...values, density })}
-          />
+          {renderSelect("sortWorkspacesBy", t("settings.sortWorkspaces.label"), t("settings.sortWorkspaces.hint"), [
+            { label: t("settings.sortWorkspaces.custom"), value: "custom" },
+            { label: t("settings.sortWorkspaces.recent"), value: "recent" },
+            { label: t("settings.sortWorkspaces.name"), value: "name" },
+          ])}
+          {renderSelect("density", t("settings.density.label"), t("settings.density.hint"), [
+            { label: t("settings.density.compact"), value: "compact" },
+            { label: t("settings.density.comfortable"), value: "comfortable" },
+          ])}
           {DISPLAY_SWITCHES.map(renderSwitch)}
         </SettingsCard>
       </SettingsSection>
 
       <SettingsSection title={t("settings.multiHost")}>
         <SettingsCard>
-          <SettingsSelect
-            label={t("settings.showHostBadge.label")}
-            hint={t("settings.showHostBadge.hint")}
-            value={values.showHostBadge}
-            options={[
-              { label: t("settings.showHostBadge.off"), value: "off" },
-              { label: t("settings.showHostBadge.auto"), value: "auto" },
-              { label: t("settings.showHostBadge.always"), value: "always" },
-            ]}
-            disabled={saving}
-            onValueChange={(showHostBadge) => void saveNext({ ...values, showHostBadge })}
-          />
+          {renderSelect("showHostBadge", t("settings.showHostBadge.label"), t("settings.showHostBadge.hint"), [
+            { label: t("settings.showHostBadge.off"), value: "off" },
+            { label: t("settings.showHostBadge.auto"), value: "auto" },
+            { label: t("settings.showHostBadge.always"), value: "always" },
+          ])}
           {renderSwitch("groupUnassignedByHost")}
         </SettingsCard>
       </SettingsSection>
@@ -231,7 +208,7 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
           {newTabDraft.trim().length > 0 ? (
             <SettingsAction
               label={t("settings.addTab.createLabel", { name: newTabDraft.trim() })}
-              actionLabel={saving ? t("settings.addTab.creating") : t("settings.addTab.createAction")}
+              actionLabel={t(saving ? "settings.addTab.creating" : "settings.addTab.createAction")}
               disabled={saving}
               onPress={() => {
                 const created = addWorkspaceTab(values, newTabDraft);
@@ -249,10 +226,7 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
           ) : null}
 
           {values.tabs.length === 0 ? (
-            <SettingsRow
-              label={t("settings.noCustomTabs.label")}
-              hint={t("settings.noCustomTabs.hint")}
-            />
+            <SettingsRow label={t("settings.noCustomTabs.label")} hint={t("settings.noCustomTabs.hint")} />
           ) : (
             values.tabs.map((tab, index) => {
               const colorHex = resolveTabColorHex(tab.color);
@@ -260,34 +234,18 @@ export function TabbedWorkspacesSettingsScreen({ theme, layout }: PluginSurfaceP
                 <SettingsRow
                   key={tab.id}
                   label={tab.emoji ? `${tab.emoji} ${tab.name}` : tab.name}
-                  hint={t("settings.assignedProjects", {
-                    count: assignedCountsByTab.get(tab.id) ?? 0,
-                  })}
+                  hint={t("settings.assignedProjects", { count: assignedCountsByTab.get(tab.id) ?? 0 })}
                 >
-                  <View
-                    style={[
-                      staticStyles.tabActionsRow,
-                      compact ? staticStyles.tabActionsWrap : null,
-                    ]}
-                  >
+                  <View style={[staticStyles.tabActionsRow, compact ? staticStyles.tabActionsWrap : null]}>
                     {tab.icon ? (
-                      <Icon
-                        name={tab.icon}
-                        size={14}
-                        color={colorHex ?? theme.colors.foregroundMuted}
-                      />
+                      <Icon name={tab.icon} size={14} color={colorHex ?? theme.colors.foregroundMuted} />
                     ) : colorHex ? (
                       <View style={[staticStyles.tabColorSwatch, { backgroundColor: colorHex }]} />
                     ) : null}
-                    {renderTabAction(
-                      t("settings.tabUp"),
-                      t("settings.moveTabUpA11y", { name: tab.name }),
-                      saving || index === 0,
-                      () => {
-                        const next = moveWorkspaceTab(values, tab.id, -1);
-                        if (next) void saveNext(next);
-                      },
-                    )}
+                    {renderTabAction(t("settings.tabUp"), t("settings.moveTabUpA11y", { name: tab.name }), saving || index === 0, () => {
+                      const next = moveWorkspaceTab(values, tab.id, -1);
+                      if (next) void saveNext(next);
+                    })}
                     {renderTabAction(
                       t("settings.tabDown"),
                       t("settings.moveTabDownA11y", { name: tab.name }),

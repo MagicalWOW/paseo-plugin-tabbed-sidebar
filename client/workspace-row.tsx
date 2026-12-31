@@ -1,7 +1,7 @@
-import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -17,6 +17,8 @@ import {
   eventAnchor,
   handleEnterKey,
   IconActionButton,
+  shallowEqualRecord,
+  useMinuteNow,
   useSidebarContext,
   type WorkspaceReorderContext,
 } from "./sidebar-ui";
@@ -68,6 +70,15 @@ const staticStyles = StyleSheet.create({
   },
 });
 
+const INDICATOR_COLOR_KEY: Partial<
+  Record<WorkspaceIndicator, "statusDanger" | "statusWarning" | "accent" | "statusSuccess">
+> = {
+  failed: "statusDanger",
+  needs_input: "statusWarning",
+  running: "accent",
+  attention: "statusSuccess",
+};
+
 function selectWorkspaceRow(workspace: PluginWorkspaceSnapshot) {
   return {
     isArchiving: Boolean(workspace.archivingAt),
@@ -87,6 +98,23 @@ function selectWorkspaceRow(workspace: PluginWorkspaceSnapshot) {
   };
 }
 
+const RelativeActivityTime = memo(function RelativeActivityTime({
+  timestamp,
+}: {
+  timestamp: string;
+}) {
+  const { text, t } = useSidebarContext();
+  const nowMs = useMinuteNow();
+  const parts = getRelativeTimeParts(timestamp, nowMs);
+  if (!parts) return null;
+  const label = parts.unit === "now" ? t("time.now") : t(`time.${parts.unit}`, { count: parts.count });
+  return (
+    <Text numberOfLines={1} style={[staticStyles.activityTime, text.xsMuted]}>
+      {label}
+    </Text>
+  );
+});
+
 function InlineWorkspaceRenameInput({
   reference,
   initialTitle,
@@ -101,10 +129,8 @@ function InlineWorkspaceRenameInput({
   const toast = useToast();
   const inputRef = useRef<TextInput>(null);
   const [draft, setDraft] = useState(initialTitle);
-  const draftRef = useRef(initialTitle);
   const [saving, setSaving] = useState(false);
-  const focusedRef = useRef(false);
-  const settledRef = useRef(false);
+  const stateRef = useRef({ draft: initialTitle, focused: false, settled: false });
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -116,15 +142,15 @@ function InlineWorkspaceRenameInput({
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const finishOnce = useCallback((action: () => void) => {
-    if (settledRef.current) return;
-    settledRef.current = true;
+  function finishOnce(action: () => void) {
+    if (stateRef.current.settled) return;
+    stateRef.current.settled = true;
     action();
-  }, []);
+  }
 
-  const commit = useCallback(() => {
+  function commit() {
     finishOnce(() => {
-      const trimmed = draftRef.current.trim();
+      const trimmed = stateRef.current.draft.trim();
       if (!trimmed || trimmed === initialTitle) {
         onFinishWorkspaceRename();
         return;
@@ -133,28 +159,22 @@ function InlineWorkspaceRenameInput({
       void paseo.workspaces
         .ref(reference)
         .setTitle(trimmed)
-        .then(() => {
-          toast.show(t("menus.workspaceRenamed"), { variant: "success" });
-          onFinishWorkspaceRename();
-        })
-        .catch((error) => {
-          toast.error(formatError(error));
-          onFinishWorkspaceRename();
-        });
+        .then(
+          () => toast.show(t("menus.workspaceRenamed"), { variant: "success" }),
+          (error) => toast.error(formatError(error)),
+        )
+        .finally(onFinishWorkspaceRename);
     });
-  }, [finishOnce, initialTitle, onFinishWorkspaceRename, paseo, reference, t, toast]);
+  }
 
-  const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent) => {
-      if ((event.nativeEvent as { key?: string }).key === "Escape") {
-        event.preventDefault?.();
-        finishOnce(onFinishWorkspaceRename);
-        return;
-      }
-      handleEnterKey(event, commit);
-    },
-    [commit, finishOnce, onFinishWorkspaceRename],
-  );
+  function handleKeyPress(event: TextInputKeyPressEvent) {
+    if ((event.nativeEvent as { key?: string }).key === "Escape") {
+      event.preventDefault?.();
+      finishOnce(onFinishWorkspaceRename);
+      return;
+    }
+    handleEnterKey(event, commit);
+  }
 
   return (
     <TextInput
@@ -162,7 +182,7 @@ function InlineWorkspaceRenameInput({
       editable={!saving}
       value={draft}
       onChangeText={(value) => {
-        draftRef.current = value;
+        stateRef.current.draft = value;
         setDraft(value);
       }}
       placeholder={placeholder}
@@ -171,10 +191,10 @@ function InlineWorkspaceRenameInput({
       autoCorrect={false}
       spellCheck={false}
       onFocus={() => {
-        focusedRef.current = true;
+        stateRef.current.focused = true;
       }}
       onBlur={() => {
-        if (focusedRef.current) commit();
+        if (stateRef.current.focused) commit();
       }}
       onSubmitEditing={commit}
       onKeyPress={handleKeyPress}
@@ -199,7 +219,6 @@ export interface WorkspaceRowProps {
   reference: WorkspaceRef;
   projectKey?: string;
   isSelected: boolean;
-  nowMs?: number;
   showProjectContext?: boolean;
   hostLabel?: string | null;
   indent?: number;
@@ -213,7 +232,6 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   reference,
   projectKey,
   isSelected,
-  nowMs,
   showProjectContext = false,
   hostLabel,
   indent = 0,
@@ -240,14 +258,15 @@ export const WorkspaceRow = memo(function WorkspaceRow({
     onQuickArchiveWorkspace,
   } = useSidebarContext();
 
-  const workspace = useWorkspace(reference, selectWorkspaceRow);
+  const workspace = useWorkspace(reference, selectWorkspaceRow, shallowEqualRecord);
   const rowRef = useRef<View>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
   const [isHovered, setIsHovered] = useState(false);
 
-  const callbacksRef = useRef({ reference, reorderContext, onDragStart, onOpenWorkspaceMenu, onReorderWorkspace });
-  callbacksRef.current = { reference, reorderContext, onDragStart, onOpenWorkspaceMenu, onReorderWorkspace };
+  const cb = { reference, reorderContext, onDragStart, onOpenWorkspaceMenu, onReorderWorkspace };
+  const callbacksRef = useRef(cb);
+  callbacksRef.current = cb;
 
   const canDrag = draggable && !isRenaming && Boolean(projectKey) && Boolean(onReorderWorkspace);
   const enableDesktopHover = Platform.OS === "web" && !compact && !isRenaming;
@@ -296,33 +315,20 @@ export const WorkspaceRow = memo(function WorkspaceRow({
     return combineCleanups(...cleanups);
   }, [canDrag, enableDesktopHover, isVisible, projectKey, reference.key]);
 
-  const formattedActivityTime = useMemo(() => {
-    if (!showLastActivity || !workspace?.lastActivityAt) return null;
-    const parts = getRelativeTimeParts(workspace.lastActivityAt, nowMs ?? Date.now());
-    if (!parts) return null;
-    return parts.unit === "now" ? t("time.now") : t(`time.${parts.unit}`, { count: parts.count });
-  }, [nowMs, showLastActivity, t, workspace?.lastActivityAt]);
-
   if (!workspace || workspace.isArchiving) return null;
 
   const displayTitle = workspace.title?.trim() || workspace.name;
   const showQuickArchive = enableDesktopHover && isHovered;
   const archiveTooltip = showQuickArchive ? t("sidebar.quickArchiveA11y", { title: displayTitle }) : "";
 
-  const dotColor =
-    workspace.indicator === "failed"
-      ? theme.colors.statusDanger
-      : workspace.indicator === "needs_input"
-        ? theme.colors.statusWarning
-        : workspace.indicator === "running"
-          ? theme.colors.accent
-          : workspace.indicator === "attention"
-            ? theme.colors.statusSuccess
-            : theme.colors.foregroundMuted;
+  const indicatorColorKey = INDICATOR_COLOR_KEY[workspace.indicator];
+  const dotColor = indicatorColorKey ? theme.colors[indicatorColorKey] : theme.colors.foregroundMuted;
 
-  const visibleLabels = showLabels
-    ? [workspace.label0, workspace.label1, workspace.label2].filter((l): l is string => l !== null)
-    : [];
+  const visibleLabels: string[] | null =
+    showLabels && workspace.label0
+      ? [workspace.label0, ...(workspace.label1 ? [workspace.label1] : []), ...(workspace.label2 ? [workspace.label2] : [])]
+      : null;
+
   const projectContextLabel = showProjectContext
     ? workspace.projectDisplayName?.trim() || t("sidebar.noProject")
     : null;
@@ -332,8 +338,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   const hasStatus = showStatusText && Boolean(workspace.indicatorLabel);
   const hasBranch = showBranch && Boolean(workspace.branch);
   const hasDiff = showDiffStat && (workspace.diffAdditions > 0 || workspace.diffDeletions > 0);
-  const showMeta =
-    Boolean(projectContextText) || hasStatus || hasBranch || hasDiff || visibleLabels.length > 0;
+  const showMeta = Boolean(projectContextText || hasStatus || hasBranch || hasDiff || visibleLabels);
 
   const rowStyle = [
     staticStyles.row,
@@ -378,10 +383,8 @@ export const WorkspaceRow = memo(function WorkspaceRow({
               {displayTitle}
             </Text>
           )}
-          {formattedActivityTime && !isRenaming ? (
-            <Text numberOfLines={1} style={[staticStyles.activityTime, text.xsMuted]}>
-              {formattedActivityTime}
-            </Text>
+          {showLastActivity && workspace.lastActivityAt && !isRenaming ? (
+            <RelativeActivityTime timestamp={workspace.lastActivityAt} />
           ) : null}
           {workspace.isPinned ? (
             <Icon name="Pin" size={metrics.smallIconSize} color={theme.colors.foregroundMuted} />
@@ -415,7 +418,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                 ) : null}
               </View>
             ) : null}
-            {visibleLabels.map((label) => (
+            {visibleLabels?.map((label) => (
               <View
                 key={label}
                 style={[

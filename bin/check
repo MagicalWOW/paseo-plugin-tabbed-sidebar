@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline verification script for Tabbed Workspaces. Run before pushing; bin/merge runs it on merged main.
+# Offline verification script for Tabbed Sidebar. Run before pushing; bin/merge runs it on merged main.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CI=1

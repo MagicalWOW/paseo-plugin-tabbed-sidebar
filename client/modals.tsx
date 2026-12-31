@@ -23,6 +23,7 @@ import {
   ModalButton,
   ModalShell,
   ModalTextInput,
+  shallowEqualRecord,
   useArchivableDoneWorkspaces,
   useSidebarContext,
 } from "./sidebar-ui";
@@ -63,6 +64,14 @@ const staticStyles = StyleSheet.create({
   archiveBranch: { maxWidth: 110 },
 });
 
+function selectRenameWorkspace(w: { id: string; name: string; title: string | null }) {
+  return { id: w.id, name: w.name, title: w.title };
+}
+
+function selectArchiveListItem(w: { title: string | null; name: string; branch: string | null }) {
+  return { title: w.title, name: w.name, branch: w.branch };
+}
+
 function TabAppearanceEditor({
   icon,
   emoji,
@@ -82,13 +91,26 @@ function TabAppearanceEditor({
 }) {
   const { theme, typography, text, t } = useSidebarContext();
   const accentHex = resolveTabColorHex(color ?? undefined);
-  const chipStyle = (selected: boolean) => [
-    staticStyles.iconChip,
-    {
-      borderColor: selected ? theme.colors.accent : theme.colors.border,
-      backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
-    },
-  ];
+
+  const chip = (key: string, label: string, selected: boolean, onPress: () => void, content: React.ReactNode) => (
+    <Pressable
+      key={key}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        staticStyles.iconChip,
+        {
+          borderColor: selected ? theme.colors.accent : theme.colors.border,
+          backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+        },
+      ]}
+    >
+      {content}
+    </Pressable>
+  );
 
   return (
     <View style={staticStyles.body}>
@@ -140,40 +162,31 @@ function TabAppearanceEditor({
       <View style={staticStyles.section}>
         <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.iconAndEmojiLabel")}</Text>
         <View style={staticStyles.wrapRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("modals.clearIconLabel")}
-            accessibilityState={{ selected: !icon && !emoji }}
-            disabled={disabled}
-            onPress={() => {
+          {chip(
+            "__clear__",
+            t("modals.clearIconLabel"),
+            !icon && !emoji,
+            () => {
               onChangeIcon(null);
               onChangeEmoji(null);
-            }}
-            style={chipStyle(!icon && !emoji)}
-          >
-            <Text style={text.smMuted}>{t("modals.clearIconLabel")}</Text>
-          </Pressable>
+            },
+            <Text style={text.smMuted}>{t("modals.clearIconLabel")}</Text>,
+          )}
           {TAB_ICON_NAMES.map((iconName) => {
             const selected = icon === iconName && !emoji;
-            return (
-              <Pressable
-                key={iconName}
-                accessibilityRole="button"
-                accessibilityLabel={iconName}
-                accessibilityState={{ selected }}
-                disabled={disabled}
-                onPress={() => {
-                  onChangeEmoji(null);
-                  onChangeIcon(selected ? null : iconName);
-                }}
-                style={chipStyle(selected)}
-              >
-                <Icon
-                  name={iconName}
-                  size={15}
-                  color={selected ? (accentHex ?? theme.colors.foreground) : theme.colors.foregroundMuted}
-                />
-              </Pressable>
+            return chip(
+              iconName,
+              iconName,
+              selected,
+              () => {
+                onChangeEmoji(null);
+                onChangeIcon(selected ? null : iconName);
+              },
+              <Icon
+                name={iconName}
+                size={15}
+                color={selected ? (accentHex ?? theme.colors.foreground) : theme.colors.foregroundMuted}
+              />,
             );
           })}
         </View>
@@ -181,21 +194,15 @@ function TabAppearanceEditor({
         <View style={staticStyles.wrapRow}>
           {QUICK_TAB_EMOJIS.map((item) => {
             const selected = emoji === item;
-            return (
-              <Pressable
-                key={item}
-                accessibilityRole="button"
-                accessibilityLabel={item}
-                accessibilityState={{ selected }}
-                disabled={disabled}
-                onPress={() => {
-                  onChangeIcon(null);
-                  onChangeEmoji(selected ? null : item);
-                }}
-                style={chipStyle(selected)}
-              >
-                <Text style={{ fontSize: typography.base }}>{item}</Text>
-              </Pressable>
+            return chip(
+              item,
+              item,
+              selected,
+              () => {
+                onChangeIcon(null);
+                onChangeEmoji(selected ? null : item);
+              },
+              <Text style={{ fontSize: typography.base }}>{item}</Text>,
             );
           })}
         </View>
@@ -288,9 +295,7 @@ export function TabModal({
       ) : null}
 
       <View style={staticStyles.section}>
-        {isManage ? (
-          <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.renameTabLabel")}</Text>
-        ) : null}
+        {isManage ? <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.renameTabLabel")}</Text> : null}
         <ModalTextInput
           autoFocus={!isManage}
           editable={!saving}
@@ -321,11 +326,7 @@ export function TabModal({
         />
         <ModalButton
           variant="primary"
-          label={
-            isManage
-              ? t(saving ? "modals.saving" : "modals.save")
-              : t(saving ? "modals.creating" : "modals.createTabButton")
-          }
+          label={t(isManage ? (saving ? "modals.saving" : "modals.save") : saving ? "modals.creating" : "modals.createTabButton")}
           disabled={!canSubmit}
           fontSize={isManage ? typography.tab : undefined}
           onPress={submit}
@@ -380,7 +381,7 @@ export function RenameWorkspaceModal({
   onClose: () => void;
 }) {
   const { text, t } = useSidebarContext();
-  const workspace = useWorkspace(reference, (w) => ({ id: w.id, name: w.name, title: w.title }));
+  const workspace = useWorkspace(reference, selectRenameWorkspace, shallowEqualRecord);
   const paseo = usePaseo();
   const toast = useToast();
   const [titleDraft, setTitleDraft] = useState("");
@@ -392,21 +393,20 @@ export function RenameWorkspaceModal({
   const renameMutation = useMutation({
     mutationFn: (nextTitle: string | null) => paseo.workspaces.ref(reference).setTitle(nextTitle),
     onSuccess: (_, nextTitle) => {
-      toast.show(t(nextTitle ? "menus.workspaceRenamed" : "menus.workspaceTitleReset"), {
-        variant: "success",
-      });
+      toast.show(t(nextTitle ? "menus.workspaceRenamed" : "menus.workspaceTitleReset"), { variant: "success" });
       onClose();
     },
     onError: (error) => toast.error(formatError(error)),
   });
 
+  const trimmed = titleDraft.trim();
   const canRename =
     Boolean(workspace) &&
     !renameMutation.isPending &&
-    titleDraft.trim().length > 0 &&
-    titleDraft.trim() !== (workspace?.title ?? workspace?.name);
+    trimmed.length > 0 &&
+    trimmed !== (workspace?.title ?? workspace?.name);
   const submit = () => {
-    if (canRename) renameMutation.mutate(titleDraft.trim());
+    if (canRename) renameMutation.mutate(trimmed);
   };
 
   return (
@@ -426,11 +426,7 @@ export function RenameWorkspaceModal({
           />
           <View style={staticStyles.actionsRow}>
             {workspace.title ? (
-              <ModalButton
-                label={t("modals.reset")}
-                disabled={renameMutation.isPending}
-                onPress={() => renameMutation.mutate(null)}
-              />
+              <ModalButton label={t("modals.reset")} disabled={renameMutation.isPending} onPress={() => renameMutation.mutate(null)} />
             ) : null}
             <ModalButton label={t("modals.cancel")} disabled={renameMutation.isPending} onPress={onClose} />
             <ModalButton
@@ -490,7 +486,7 @@ export function ConfirmArchiveWorkspaceModal({
 
 function ArchiveDoneWorkspaceItem({ reference }: { reference: WorkspaceRef }) {
   const { theme, text } = useSidebarContext();
-  const workspace = useWorkspace(reference, (w) => ({ title: w.title, name: w.name, branch: w.branch }));
+  const workspace = useWorkspace(reference, selectArchiveListItem, shallowEqualRecord);
   if (!workspace) return null;
   return (
     <View style={staticStyles.archiveListItem}>
@@ -541,11 +537,8 @@ export function ArchiveDoneWorkspacesModal({
       return { succeeded, total: refs.length, firstError };
     },
     onSuccess: ({ succeeded, total, firstError }) => {
-      if (firstError) {
-        toast.error(t("modals.archivedDonePartialError", { succeeded, total, error: firstError }));
-      } else if (succeeded > 0) {
-        toast.show(t("modals.archivedDoneToast", { count: succeeded }), { variant: "success" });
-      }
+      if (firstError) toast.error(t("modals.archivedDonePartialError", { succeeded, total, error: firstError }));
+      else if (succeeded > 0) toast.show(t("modals.archivedDoneToast", { count: succeeded }), { variant: "success" });
       onClose();
     },
     onError: (error) => toast.error(formatError(error)),
@@ -562,9 +555,7 @@ export function ArchiveDoneWorkspacesModal({
       onClose={onClose}
     >
       <Text style={text.base}>
-        {count > 0
-          ? t("modals.archiveDoneSummary", { count, project: target.name })
-          : t("modals.archiveDoneEmpty")}
+        {count > 0 ? t("modals.archiveDoneSummary", { count, project: target.name }) : t("modals.archiveDoneEmpty")}
       </Text>
       <Text style={[staticStyles.smallHint, text.smMuted]}>{t("modals.archiveDoneExclusions")}</Text>
 
@@ -588,11 +579,7 @@ export function ArchiveDoneWorkspacesModal({
         {count > 0 ? (
           <ModalButton
             variant="danger"
-            label={
-              bulkArchiveMutation.isPending
-                ? t("menus.archiving")
-                : t("modals.archiveDoneButton", { count })
-            }
+            label={bulkArchiveMutation.isPending ? t("menus.archiving") : t("modals.archiveDoneButton", { count })}
             disabled={bulkArchiveMutation.isPending}
             onPress={() => bulkArchiveMutation.mutate(doneWorkspaces)}
           />

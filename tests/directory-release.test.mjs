@@ -8,12 +8,20 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const EXPECTED_PACKAGE = "@presswow/paseo-tabbed-workspaces";
+const EXPECTED_PACKAGE = "@presswow/paseo-tabbed-sidebar";
+const EXPECTED_PLUGIN_ID = "tabbed-sidebar";
+const EXPECTED_PLUGIN_NAME = "Tabbed Sidebar";
 const EXPECTED_REPO = "PressWOW/paseo-plugin-tabbed-sidebar";
 const [EXPECTED_ORG, EXPECTED_SLUG] = EXPECTED_REPO.toLowerCase().split("/");
 const LEGACY_ORG = "magical" + "wow";
 const LEGACY_ORG_RE = new RegExp(LEGACY_ORG, "i");
+const LEGACY_PLUGIN_ID = "tabbed" + "-workspaces";
+const LEGACY_NAME_RE = new RegExp(
+  `(?:${"tabbed" + "[-_ ]?workspaces"}|${"tab" + "-workspaces"}|${"标签页" + "工作区"})`,
+  "i",
+);
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const FORBIDDEN_PNG_CHUNKS = new Set(["eXIf", "tEXt", "iTXt", "zTXt", "tIME"]);
 const PERSONAL_PATH_RE = /(?:\/home\/|\/Users\/|C:\\Users\\)/;
 const PRIVATE_LEAK_RE = /(?:^|[^A-Za-z0-9_])(?:\.paseo|internal-docs)(?:\/|\b)/;
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -24,7 +32,37 @@ const readJson = (rel) => JSON.parse(readFileSync(path.join(REPO_ROOT, rel), "ut
 function readPngDimensions(rel) {
   const buf = readFileSync(path.join(REPO_ROOT, rel));
   assert.ok(buf.length >= 24 && buf.subarray(0, 8).equals(PNG_SIG), `${rel} must be a valid PNG`);
+  let sawIend = false;
+  for (let off = 8; off + 12 <= buf.length;) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.subarray(off + 4, off + 8).toString("ascii");
+    const next = off + 12 + len;
+    assert.ok(next <= buf.length, `${rel} has truncated PNG chunk "${type}"`);
+    assert.equal(FORBIDDEN_PNG_CHUNKS.has(type), false, `${rel} must not contain PNG metadata chunk "${type}"`);
+    off = next;
+    if (type === "IEND") { sawIend = true; break; }
+  }
+  assert.ok(sawIend, `${rel} is missing PNG IEND chunk`);
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function assertCleanMp4Metadata(buf, rel) {
+  for (let off = 0; off + 8 <= buf.length;) {
+    let size = buf.readUInt32BE(off);
+    let hdr = 8;
+    if (size === 1 && off + 16 <= buf.length) { size = Number(buf.readBigUInt64BE(off + 8)); hdr = 16; }
+    else if (size === 0) size = buf.length - off;
+    if (size < hdr || off + size > buf.length) break;
+    const type = buf.subarray(off + 4, off + 8).toString("ascii");
+    if (type !== "mdat") {
+      const meta = buf.subarray(off + hdr, off + size).toString("utf8");
+      assert.doesNotMatch(meta, PERSONAL_PATH_RE, `${rel} box "${type}" leaks personal path`);
+      assert.doesNotMatch(meta, PRIVATE_LEAK_RE, `${rel} box "${type}" leaks private path`);
+      assert.doesNotMatch(meta, LEGACY_ORG_RE, `${rel} box "${type}" references legacy org`);
+      assert.doesNotMatch(meta, LEGACY_NAME_RE, `${rel} box "${type}" references legacy plugin name`);
+    }
+    off += size;
+  }
 }
 
 function readMp4DurationSeconds(buf) {
@@ -187,6 +225,8 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
   test("declares public scoped npm package identity, lockfile sync, matching one-sentence description, zero runtime dependencies, and zero funding links", () => {
     const lock = readJson("package-lock.json");
 
+    assert.equal(manifest.id, EXPECTED_PLUGIN_ID);
+    assert.equal(manifest.name, EXPECTED_PLUGIN_NAME);
     assert.equal(pkg.name, EXPECTED_PACKAGE);
     assert.notEqual(pkg.private, true);
     assert.equal(pkg.publishConfig?.access, "public");
@@ -265,11 +305,12 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
         const buf = readFileSync(full);
         assert.equal(buf.subarray(4, 8).toString("ascii"), "ftyp");
         assert.ok((readMp4DurationSeconds(buf) ?? 0) > 0);
+        assertCleanMp4Metadata(buf, rel);
       }
     }
   });
 
-  test("ships clean OVERVIEW files, npm-safe README links and images, zero legacy org references, and zero private-path leaks across tracked files", async () => {
+  test("ships clean OVERVIEW files, npm-safe README links and images, zero legacy name or org references, and zero private-path leaks across tracked files", async () => {
     const zh = manifest.translations?.["zh-CN"];
     assert.ok(zh?.name?.trim() && zh?.description?.trim() && !zh.description.includes("\u2014"));
 
@@ -294,6 +335,7 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     for (const rel of stdout.split("\0").filter((r) => r && !r.startsWith("assets/"))) {
       const text = readFileSync(path.join(REPO_ROOT, rel), "utf8");
       assert.doesNotMatch(text, LEGACY_ORG_RE, `${rel} still references legacy org`);
+      assert.doesNotMatch(text, LEGACY_NAME_RE, `${rel} still references legacy plugin name`);
       if (rel !== ".gitignore" && rel !== "package-lock.json" && !rel.startsWith("tests/")) {
         assert.doesNotMatch(text, PERSONAL_PATH_RE, `${rel} leaks personal path`);
         assert.doesNotMatch(text, PRIVATE_LEAK_RE, `${rel} leaks private path`);
@@ -356,7 +398,8 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
       [REPO_ROOT, `refs/tags/v${pkg.version}`, true, "valid tag"],
       [REPO_ROOT, "refs/tags/v999.0.0", false, "mismatched tag"],
       [REPO_ROOT, "refs/heads/main", false, "non-tag ref"],
-      [fx("legacy-name", { name: `@${LEGACY_ORG}/paseo-tabbed-workspaces`, version: pkg.version }), `refs/tags/v${pkg.version}`, false, "legacy org package name"],
+      [fx("legacy-org", { name: `@${LEGACY_ORG}/paseo-tabbed-sidebar`, version: pkg.version }), `refs/tags/v${pkg.version}`, false, "legacy org package name"],
+      [fx("legacy-pkg", { name: `@presswow/paseo-${LEGACY_PLUGIN_ID}`, version: pkg.version }), `refs/tags/v${pkg.version}`, false, "legacy plugin package name"],
       [fx("prerelease", { name: pkg.name, version: "1.0.0-alpha.1" }), "refs/tags/v1.0.0-alpha.1", false, "prerelease"],
       [fx("build-meta", { name: pkg.name, version: "1.0.0+build.1" }), "refs/tags/v1.0.0+build.1", false, "build metadata"],
       [fx("leading-zero", { name: pkg.name, version: "01.0.0" }), "refs/tags/v01.0.0", false, "leading zero"],
@@ -433,6 +476,7 @@ esac
       assert.ok(notes.includes(`https://www.npmjs.com/package/${EXPECTED_PACKAGE}/v/${version}`));
       assert.ok(notes.replace(/\[[^\]]*\]\([^)]+\)|https?:\/\/\S+/g, "").trim().length >= 20, "release notes must include readable summary prose");
       assert.doesNotMatch(notes, LEGACY_ORG_RE);
+      assert.doesNotMatch(notes, LEGACY_NAME_RE);
       return notes.replaceAll(version, "<VERSION>");
     });
     assert.equal(templates[0], templates[1], "release notes should be version-templated without a 1.0.1 special case");

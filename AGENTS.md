@@ -1,17 +1,17 @@
-# Tabbed Workspaces
+# Tabbed Sidebar
 
-Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via npm and GitHub that organizes projects across connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.
+Tabbed Sidebar is an MIT-licensed Paseo plugin distributed via npm and GitHub that organizes projects across connected hosts into custom sidebar tabs with drag-and-drop and synced display preferences.
 
 ## Directory layout
 
 - `index.client.tsx` and `client/` - client runtime (React Native primitives for desktop, web, iOS, and Android).
-- `index.server.ts` - minimal daemon entry that only registers host-scoped settings (`server.registerSettings(tabbedWorkspacesSettings)`). No `server/` directory, custom RPCs, hooks, or shell/SSH/filesystem code.
+- `index.server.ts` - minimal daemon entry that only registers host-scoped settings (`server.registerSettings(tabbedSidebarSettings)`). No `server/` directory, custom RPCs, hooks, or shell/SSH/filesystem code.
 - `shared/` - Zod settings schemas and pure shared helpers (no runtime-specific imports and no custom RPC contracts).
 - `tests/` - Node test runner suites (`*.test.mjs`), including static plugin audit tests.
 - `scripts/` - `test-ts-loader.mjs` and `audit-plugin.mjs`.
 - `bin/` and `.githooks/` - portable macOS and Linux verification, dev, deploy, merge scripts, and Git hooks.
 - `LICENSE` - MIT License (`package.json` `"license": "MIT"`).
-- `paseo-plugin.json` - Paseo plugin manifest (`id`: `tabbed-workspaces`, `requirements.paseo`: `>=0.21.0`).
+- `paseo-plugin.json` - Paseo plugin manifest (`id`: `tabbed-sidebar`, `requirements.paseo`: `>=0.21.0`).
 - `OVERVIEW.md` - listing overview for the Paseo plugin directory.
 
 `CLAUDE.md` is a symlink to this file so compatible coding tools read the same repository guidance.
@@ -19,7 +19,7 @@ Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via npm and GitHub
 ## Distribution and license
 
 - Licensed under MIT (`LICENSE`, `"license": "MIT"` in `package.json`).
-- Publish `@presswow/paseo-tabbed-workspaces` publicly on npm. Keep the Git installation available.
+- Publish `@presswow/paseo-tabbed-sidebar` publicly on npm. Keep the Git installation available.
 - Configure the GitHub `npm-release` environment to allow only `v*` tags, with no required reviewers or manual approvals. On npm, authorize `PressWOW/paseo-plugin-tabbed-sidebar`, workflow `release.yml`, environment `npm-release` as the trusted publisher. Never store npm tokens.
 - Pushing a stable `vX.Y.Z` tag triggers the release workflow. It verifies the package name and version at the tagged commit, publishes to npm with OIDC and provenance, then creates a missing GitHub Release with a user summary, versioned npm link, and generated changelog.
 
@@ -27,7 +27,7 @@ Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via npm and GitHub
 
 - Client code may import only the public Paseo SDK specifiers `@getpaseo/plugin`, `@getpaseo/plugin/client`, and `@getpaseo/plugin/client/ui`, plus `react`, `react-native`, `@tanstack/react-query`, `zod`, and relative modules inside `client/` or `shared/`.
 - Put DOM globals and browser-only helpers strictly in `client/web.ts`, gated on `Platform.OS === "web"`. Do not add `DOM` to `tsconfig.json` or `tsconfig.client.json`, and do not add `node` to `tsconfig.client.json`.
-- `index.server.ts` exists solely for `server.registerSettings(tabbedWorkspacesSettings)` (required by Paseo for `scope: "host"` settings). It must not import Node built-ins (`child_process`, `fs`, etc.), import process-spawning SDK helpers (`execCommand`, `spawnProcess`, `terminateProcess`), register custom RPCs/hooks/providers, or use a `server/` folder.
+- `index.server.ts` exists solely for `server.registerSettings(tabbedSidebarSettings)` (required by Paseo for `scope: "host"` settings). It must not import Node built-ins (`child_process`, `fs`, etc.), import process-spawning SDK helpers (`execCommand`, `spawnProcess`, `terminateProcess`), register custom RPCs/hooks/providers, or use a `server/` folder.
 - Stay strictly within the public Paseo API: no private Paseo imports (`@getpaseo/plugin/client/host`, `@getpaseo/plugin/internal/*`, `@getpaseo/client*`, `@getpaseo/protocol*`, `@getpaseo/server*`), no custom RPC bridge (`defineRpc`, `useRpc`, `shared/rpc.*`), and zero runtime `dependencies` in `package.json`.
 - Put no extra code modules in the repository root besides `index.client.tsx` and `index.server.ts`.
 
@@ -59,5 +59,5 @@ Hooks in `.githooks/`:
 - Keep `OVERVIEW.md` (and any `OVERVIEW.<locale>.md` translations) in plain factual sentence case with no em dashes and no installation commands (`paseo plugin add`, `npm install`, or `npm i`).
 - Declare local PNG `icon` and `media` assets (PNG, JPG, JPEG, WebP, GIF, MP4, or WebM; no SVG) inside `paseo-plugin.json` and keep their directory listed in `package.json` `files`.
 - Keep the same single-sentence description in both manifests. Omit funding links.
-- After verifying the npm install, [submit to the directory](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) with source `npm:@presswow/paseo-tabbed-workspaces` so the directory can track new versions.
+- After verifying the npm install, [submit to the directory](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) with source `npm:@presswow/paseo-tabbed-sidebar` so the directory can track new versions.
 - Keep all Paseo host libraries and type-only packages in `devDependencies`, with zero runtime `dependencies` in `package.json`.

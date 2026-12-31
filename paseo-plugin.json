@@ -1,6 +1,6 @@
 {
-  "id": "tabbed-workspaces",
-  "name": "Tabbed Workspaces",
+  "id": "tabbed-sidebar",
+  "name": "Tabbed Sidebar",
   "description": "Sort Paseo projects from every connected host into tabs you name, so you switch contexts instead of scrolling one long list.",
   "icon": "assets/icon.png",
   "media": [
@@ -17,8 +17,8 @@
   },
   "translations": {
     "zh-CN": {
-      "name": "标签页工作区",
-      "description": "将所有已连接主机上的 Paseo 项目分到你命名的标签页中，切换上下文时不必再滚动一长串列表。"
+      "name": "标签页侧边栏",
+      "description": "在侧边栏中，将所有已连接主机上的 Paseo 项目分到自定义标签页中，切换任务时不必再滚动一长串列表。"
     }
   }
 }

@@ -83,7 +83,7 @@ fi
     );
     chmodSync(checkPath, 0o755);
 
-    const pkg = { name: "@presswow/paseo-tabbed-workspaces", version: "1.0.0", license: "MIT", publishConfig: { access: "public" } };
+    const pkg = { name: "@presswow/paseo-tabbed-sidebar", version: "1.0.0", license: "MIT", publishConfig: { access: "public" } };
     writeFileSync(path.join(repoDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
     writeFileSync(path.join(repoDir, "package-lock.json"), `${JSON.stringify({ name: pkg.name, version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: pkg.name, version: "1.0.0", license: "MIT" } } }, null, 2)}\n`);
 
@@ -294,7 +294,7 @@ fi
         writeFileSync(path.join(sb.repoDir, "dirty.tmp"), "dirty\n");
         const dry = await sb.deploy(["--dry-run"]);
         assert.equal(dry.status, 0, dry.stderr);
-        assert.ok(dry.stdout.includes("paseo plugin add npm:@presswow/paseo-tabbed-workspaces@1.0.0"));
+        assert.ok(dry.stdout.includes("paseo plugin add npm:@presswow/paseo-tabbed-sidebar@1.0.0"));
         assert.ok(dry.stdout.includes("https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"));
         assert.ok(readLog(sb.checkLogPath).includes("offline=true"));
       })(),

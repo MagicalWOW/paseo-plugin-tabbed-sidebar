@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { TabColorKey, TabbedWorkspacesSettings } from "../shared/settings";
+import type { TabColorKey, TabbedSidebarSettings } from "../shared/settings";
 
 export const TAB_COLOR_HEX: Readonly<Record<TabColorKey, string>> = {
   blue: "#3b82f6",
@@ -75,7 +75,7 @@ export function computeSidebarDensityMetrics({
   typography,
 }: {
   layoutCompact: boolean;
-  density: TabbedWorkspacesSettings["density"];
+  density: TabbedSidebarSettings["density"];
   typography: SidebarTypography;
 }): SidebarDensityMetrics {
   const isDense = density === "compact";

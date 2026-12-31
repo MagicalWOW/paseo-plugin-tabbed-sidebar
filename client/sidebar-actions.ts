@@ -1,4 +1,4 @@
-export const SIDEBAR_VIEW_ID = "tabbed-workspaces";
+export const SIDEBAR_VIEW_ID = "tabbed-sidebar";
 
 export const ACTION_IDS = {
   nextTab: "tab.next",

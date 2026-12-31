@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import contribute from "../index.server.ts";
-import { tabbedWorkspacesSettings } from "../shared/settings.ts";
+import { tabbedSidebarSettings } from "../shared/settings.ts";
 
 describe("index.server.ts", () => {
-  test("only calls server.registerSettings(tabbedWorkspacesSettings) and returns a cleanup function", () => {
+  test("only calls server.registerSettings(tabbedSidebarSettings) and returns a cleanup function", () => {
     const registered = [];
     const unexpectedAccesses = [];
     const unexpectedCalls = [];
@@ -32,8 +32,8 @@ describe("index.server.ts", () => {
     const cleanup = contribute(server);
 
     assert.equal(registered.length, 1);
-    assert.equal(registered[0], tabbedWorkspacesSettings);
-    assert.equal(registered[0].id, "tabbed-workspaces");
+    assert.equal(registered[0], tabbedSidebarSettings);
+    assert.equal(registered[0].id, "tabbed-sidebar");
     assert.equal(registered[0].scope, "host");
     assert.equal(registered[0].version, 1);
     assert.deepEqual(unexpectedCalls, []);

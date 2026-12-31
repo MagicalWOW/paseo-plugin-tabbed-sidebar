@@ -86,8 +86,9 @@ const TabPill = memo(function TabPill({
   const [tabReorderEdge, setTabReorderEdge] = useState<DropEdge | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
-  const callbacksRef = useRef({ onDragStart, onDropProject, onManage, onReorderTab });
-  callbacksRef.current = { onDragStart, onDropProject, onManage, onReorderTab };
+  const cb = { onDragStart, onDropProject, onManage, onReorderTab };
+  const callbacksRef = useRef(cb);
+  callbacksRef.current = cb;
 
   const hasManage = Boolean(onManage);
   const tooltipText =
@@ -142,7 +143,22 @@ const TabPill = memo(function TabPill({
   const effectiveIcon = icon ?? (!isCustom && compactTabs ? "Inbox" : undefined);
   const showLabel = !compactTabs || (!emoji && !effectiveIcon);
 
-  const edgeBar = (
+  const borderColor = isProjectOver
+    ? theme.colors.accent
+    : active
+      ? accentHex
+        ? withHexAlpha(accentHex, "99")
+        : theme.colors.border
+      : "transparent";
+  const backgroundColor = isProjectOver
+    ? theme.colors.surface2
+    : active
+      ? accentHex
+        ? withHexAlpha(accentHex, "1f")
+        : theme.colors.surface2
+      : "transparent";
+
+  const renderEdgeBar = () => (
     <View
       style={[
         staticStyles.edgeBar,
@@ -156,7 +172,7 @@ const TabPill = memo(function TabPill({
       ref={pillRef}
       style={[staticStyles.pillWrapper, isDragging ? staticStyles.pillDragging : null]}
     >
-      {tabReorderEdge === "before" ? edgeBar : null}
+      {tabReorderEdge === "before" ? renderEdgeBar() : null}
       <Pressable
         accessibilityRole="tab"
         accessibilityState={{ selected: active }}
@@ -172,23 +188,7 @@ const TabPill = memo(function TabPill({
         style={[
           staticStyles.pill,
           compactTabs ? staticStyles.pillCompactMode : null,
-          {
-            height: metrics.tabHeight,
-            borderColor: isProjectOver
-              ? theme.colors.accent
-              : active
-                ? accentHex
-                  ? withHexAlpha(accentHex, "99")
-                  : theme.colors.border
-                : "transparent",
-            backgroundColor: isProjectOver
-              ? theme.colors.surface2
-              : active
-                ? accentHex
-                  ? withHexAlpha(accentHex, "1f")
-                  : theme.colors.surface2
-                : "transparent",
-          },
+          { height: metrics.tabHeight, borderColor, backgroundColor },
         ]}
       >
         {dotColor ? <View style={[staticStyles.dot, { backgroundColor: dotColor }]} /> : null}
@@ -234,7 +234,7 @@ const TabPill = memo(function TabPill({
           </Pressable>
         ) : null}
       </Pressable>
-      {tabReorderEdge === "after" ? edgeBar : null}
+      {tabReorderEdge === "after" ? renderEdgeBar() : null}
     </View>
   );
 });
