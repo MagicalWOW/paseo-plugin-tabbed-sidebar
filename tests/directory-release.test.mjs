@@ -8,6 +8,11 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const EXPECTED_PACKAGE = "@presswow/paseo-tabbed-workspaces";
+const EXPECTED_REPO = "PressWOW/paseo-plugin-tabbed-sidebar";
+const [EXPECTED_ORG, EXPECTED_SLUG] = EXPECTED_REPO.toLowerCase().split("/");
+const LEGACY_ORG = "magical" + "wow";
+const LEGACY_ORG_RE = new RegExp(LEGACY_ORG, "i");
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PERSONAL_PATH_RE = /(?:\/home\/|\/Users\/|C:\\Users\\)/;
 const PRIVATE_LEAK_RE = /(?:^|[^A-Za-z0-9_])(?:\.paseo|internal-docs)(?:\/|\b)/;
@@ -130,19 +135,67 @@ async function runBash(script, cwd, env) {
   }
 }
 
+const MD_TARGET = String.raw`\(\s*<?([^>\s)]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`;
+const MD_IMG_RE = new RegExp(`!\\[[^\\]]*\\]${MD_TARGET}`, "g");
+const MD_LINK_RE = new RegExp(`\\[[^\\]]*\\]${MD_TARGET}`, "g");
+
+function extractReadmeTargets(md) {
+  const text = md.replace(/^([`~]{3,})[^\r\n]*\r?\n[\s\S]*?^\1[ \t]*\r?$/gm, "").replace(/`[^`\r\n]+`/g, "");
+  const out = [];
+  const imgRefs = new Set([...text.matchAll(/!\[([^\]]+)\](?:\[([^\]]*)\])?(?!\()/g)].map(([, a, r]) => (r?.trim() || a.trim()).toLowerCase()));
+  const noImgs = text.replace(MD_IMG_RE, (_, t) => (out.push(["image", t]), "IMG"));
+  for (const [, t] of noImgs.matchAll(MD_LINK_RE)) out.push(["link", t]);
+  for (const [, ref, t] of text.matchAll(/^[ \t]*\[([^\]]+)\]:[ \t]*<?([^>\s]+)>?/gm)) {
+    out.push([imgRefs.has(ref.trim().toLowerCase()) ? "image" : "link", t]);
+  }
+  for (const [, tag, attrs] of text.matchAll(/<(a|img|video|source)\b([^>]*)>/gi)) {
+    const isA = tag.toLowerCase() === "a";
+    for (const [, dq, sq] of attrs.matchAll(isA ? /\bhref=(?:"([^"]+)"|'([^']+)')/gi : /\b(?:src|poster)=(?:"([^"]+)"|'([^']+)')/gi)) {
+      out.push([isA ? "link" : "image", dq ?? sq]);
+    }
+  }
+  return out;
+}
+
+function assertNpmSafeReadmeTarget(kind, target) {
+  if (kind === "link" && /^(?:#|mailto:)/i.test(target)) return;
+  const url = URL.parse(target);
+  assert.equal(url?.protocol, "https:", `README ${kind} "${target}" must be an absolute https:// URL`);
+  const isRaw = url.hostname === "raw.githubusercontent.com";
+  if (!isRaw && url.hostname !== "github.com") return;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (!isRaw && kind === "image") {
+    assert.ok(parts[2] === "raw" || (parts[2] === "blob" && /^(?:true|1)$/.test(url.searchParams.get("raw") ?? "")), `README image "${target}" on github.com must use /raw/ or /blob/...?raw=true`);
+  }
+  if (parts[0]?.toLowerCase() !== EXPECTED_ORG && parts[1]?.toLowerCase() !== EXPECTED_SLUG) return;
+  assert.equal(`${parts[0]}/${parts[1]}`, EXPECTED_REPO, `README ${kind} "${target}" must point to ${EXPECTED_REPO}`);
+  const fileParts = isRaw ? parts.slice(2) : parts[2] === "blob" || parts[2] === "raw" ? parts.slice(3) : null;
+  if (!fileParts) return;
+  const [ref, ...relParts] = fileParts[0] === "refs" && (fileParts[1] === "heads" || fileParts[1] === "tags") ? fileParts.slice(2) : fileParts;
+  assert.equal(ref, "main", `README ${kind} "${target}" must reference branch "main", got "${ref ?? ""}"`);
+  const rel = decodeURIComponent(relParts.join("/"));
+  const full = path.resolve(REPO_ROOT, rel);
+  assert.ok(rel && full.startsWith(`${REPO_ROOT}${path.sep}`) && existsSync(full) && statSync(full).isFile(), `README ${kind} "${target}" references missing repo file "${rel}"`);
+}
+
 describe("Paseo directory and public npm release contracts", { concurrency: true }, () => {
+  const manifest = readJson("paseo-plugin.json");
+  const pkg = readJson("package.json");
+  const rawWorkflow = readFileSync(path.join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
+  const workflow = parseWorkflowYaml(rawWorkflow);
+
   test("declares public scoped npm package identity, lockfile sync, matching one-sentence description, zero runtime dependencies, and zero funding links", () => {
-    const manifest = readJson("paseo-plugin.json");
-    const pkg = readJson("package.json");
     const lock = readJson("package-lock.json");
 
-    assert.equal(pkg.name, "@magicalwow/paseo-tabbed-workspaces");
+    assert.equal(pkg.name, EXPECTED_PACKAGE);
     assert.notEqual(pkg.private, true);
     assert.equal(pkg.publishConfig?.access, "public");
     assert.match(pkg.version, STABLE_SEMVER_RE);
     assert.equal(pkg.license, "MIT");
+    assert.equal(pkg.homepage, `https://github.com/${EXPECTED_REPO}#readme`);
+    assert.equal(pkg.bugs?.url, `https://github.com/${EXPECTED_REPO}/issues`);
     assert.equal(pkg.repository?.type, "git");
-    assert.equal(pkg.repository?.url, "git+https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar.git");
+    assert.equal(pkg.repository?.url, `git+https://github.com/${EXPECTED_REPO}.git`);
     assert.deepEqual([lock.name, lock.version, lock.packages?.[""]?.name, lock.packages?.[""]?.version], [pkg.name, pkg.version, pkg.name, pkg.version]);
 
     const desc = manifest.description?.trim() ?? "";
@@ -157,8 +210,6 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
   });
 
   test("packs only allowlisted runtime, listing, and declared media files in npm pack dry-run", async () => {
-    const manifest = readJson("paseo-plugin.json");
-    const pkg = readJson("package.json");
     const allowedRoot = new Set(["package.json", "README.md", "paseo-plugin.json", "LICENSE", "OVERVIEW.md", "index.client.tsx", "index.server.ts"]);
     const allowedDirs = ["client/", "shared/", "assets/"];
     const forbiddenPrefixes = ["bin/", ".githooks/", ".github/", "tests/", "server/", "docs/"];
@@ -189,7 +240,7 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     assert.ok(packedPaths.length > 0, "npm pack returned no files");
     const overviews = readdirSync(REPO_ROOT).filter((n) => n === "OVERVIEW.md" || OVERVIEW_TR_RE.test(n));
     const declaredAssets = new Set([manifest.icon, ...(manifest.media ?? [])].filter(Boolean));
-    for (const req of ["package.json", "paseo-plugin.json", "LICENSE", "index.client.tsx", "index.server.ts", ...overviews, ...declaredAssets]) {
+    for (const req of ["package.json", "README.md", "paseo-plugin.json", "LICENSE", "index.client.tsx", "index.server.ts", ...overviews, ...declaredAssets]) {
       assert.ok(packedPaths.includes(req), `missing required packaged file "${req}"`);
     }
     assert.ok(packedPaths.some((p) => p.startsWith("client/")) && packedPaths.some((p) => p.startsWith("shared/")));
@@ -200,7 +251,6 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
   });
 
   test("ships valid PNG icon, PNG hero thumbnail at media[0], and valid media files on disk", () => {
-    const manifest = readJson("paseo-plugin.json");
     assert.ok(typeof manifest.icon === "string" && manifest.icon.endsWith(".png"));
     assert.deepEqual(readPngDimensions(manifest.icon), { width: 512, height: 512 });
     assert.ok(Array.isArray(manifest.media) && manifest.media.length >= 1 && manifest.media[0].endsWith(".png"));
@@ -219,9 +269,7 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     }
   });
 
-  test("ships clean OVERVIEW files, npm install coordinate in README.md without broken local links, and zero private-path leaks across tracked files", async () => {
-    const manifest = readJson("paseo-plugin.json");
-    const pkg = readJson("package.json");
+  test("ships clean OVERVIEW files, npm-safe README links and images, zero legacy org references, and zero private-path leaks across tracked files", async () => {
     const zh = manifest.translations?.["zh-CN"];
     assert.ok(zh?.name?.trim() && zh?.description?.trim() && !zh.description.includes("\u2014"));
 
@@ -236,31 +284,31 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     }
 
     const readme = readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
-    assert.ok(readme.includes(`npm:${pkg.name}`));
-    for (const [, target] of readme.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-      if (!/^(?:https?:|mailto:|#)/i.test(target)) assert.ok(existsSync(path.join(REPO_ROOT, target.split("#")[0])), `missing link "${target}"`);
-    }
+    assert.ok(readme.includes(`npm:${pkg.name}`), `README.md must show npm:${pkg.name}`);
+    assert.ok(readme.includes(`git:${EXPECTED_REPO}`), `README.md must show git:${EXPECTED_REPO}`);
+    const targets = extractReadmeTargets(readme);
+    assert.ok(targets.some(([k]) => k === "image") && targets.some(([k]) => k === "link"), "README.md should include at least one image and link");
+    for (const [kind, target] of targets) assertNpmSafeReadmeTarget(kind, target);
 
-    const { stdout } = await execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], { cwd: REPO_ROOT, encoding: "utf8" });
-    for (const rel of stdout.split("\n").filter((r) => r && r !== ".gitignore" && r !== "package-lock.json" && !r.startsWith("assets/") && !r.startsWith("tests/"))) {
+    const { stdout } = await execFileAsync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: REPO_ROOT, encoding: "utf8" });
+    for (const rel of stdout.split("\0").filter((r) => r && !r.startsWith("assets/"))) {
       const text = readFileSync(path.join(REPO_ROOT, rel), "utf8");
-      assert.doesNotMatch(text, PERSONAL_PATH_RE, `${rel} leaks personal path`);
-      assert.doesNotMatch(text, PRIVATE_LEAK_RE, `${rel} leaks private path`);
+      assert.doesNotMatch(text, LEGACY_ORG_RE, `${rel} still references legacy org`);
+      if (rel !== ".gitignore" && rel !== "package-lock.json" && !rel.startsWith("tests/")) {
+        assert.doesNotMatch(text, PERSONAL_PATH_RE, `${rel} leaks personal path`);
+        assert.doesNotMatch(text, PRIVATE_LEAK_RE, `${rel} leaks private path`);
+      }
     }
   });
 
   test("configures a tag-triggered OIDC npm publish workflow with minimal job-scoped permissions, prerelease rejection, and verified package identity", async (t) => {
-    const workflowsDir = path.join(REPO_ROOT, ".github/workflows");
-    assert.deepEqual(readdirSync(workflowsDir).sort(), ["release.yml"]);
+    assert.deepEqual(readdirSync(path.join(REPO_ROOT, ".github/workflows")).sort(), ["release.yml"]);
+    assert.deepEqual(workflow.on, { push: { tags: ["v[0-9]+.[0-9]+.[0-9]+"] } });
+    assert.deepEqual(workflow.permissions, {});
+    assert.doesNotMatch(stripComments(rawWorkflow), /\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|\bsecrets\s*[.\[]/);
+    assert.deepEqual(Object.keys(workflow.jobs ?? {}).sort(), ["publish", "release"]);
 
-    const rawYaml = readFileSync(path.join(workflowsDir, "release.yml"), "utf8");
-    const wf = parseWorkflowYaml(rawYaml);
-    assert.deepEqual(wf.on, { push: { tags: ["v[0-9]+.[0-9]+.[0-9]+"] } });
-    assert.deepEqual(wf.permissions, {});
-    assert.doesNotMatch(stripComments(rawYaml), /\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|\bsecrets\s*[.\[]/);
-    assert.deepEqual(Object.keys(wf.jobs ?? {}).sort(), ["publish", "release"]);
-
-    for (const [name, job] of Object.entries(wf.jobs)) {
+    for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const s of job.steps ?? []) {
         if (typeof s.uses !== "string") continue;
         assert.match(s.uses, /^[^@]+@[0-9a-f]{40}$/, `${name} action must be SHA-pinned`);
@@ -268,13 +316,13 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
       }
     }
 
-    const pub = wf.jobs.publish;
+    const pub = workflow.jobs.publish;
     assert.deepEqual(pub.permissions, { contents: "read", "id-token": "write" });
     assert.equal(typeof pub.environment === "string" ? pub.environment : pub.environment?.name, "npm-release");
     const guard = String(pub.if ?? "");
     assert.equal(guard.includes("||"), false);
     const clauses = guard.split("&&").map((c) => c.trim());
-    assert.ok(clauses.includes("github.repository == 'MagicalWOW/paseo-plugin-tabbed-sidebar'") || clauses.includes('github.repository == "MagicalWOW/paseo-plugin-tabbed-sidebar"'));
+    assert.ok(clauses.includes(`github.repository == '${EXPECTED_REPO}'`) || clauses.includes(`github.repository == "${EXPECTED_REPO}"`));
     assert.ok(clauses.includes("!github.event.deleted"));
 
     const checkoutIdx = pub.steps.findIndex((s) => s.uses?.startsWith("actions/checkout@"));
@@ -296,7 +344,6 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     const verifyStep = pub.steps[verifyIdx];
     assert.notEqual(verifyStep["continue-on-error"], true);
 
-    const pkg = readJson("package.json");
     const tmp = mkdtempSync(path.join(os.tmpdir(), "paseo-wf-verify-"));
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
     const fx = (name, data) => {
@@ -309,7 +356,7 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
       [REPO_ROOT, `refs/tags/v${pkg.version}`, true, "valid tag"],
       [REPO_ROOT, "refs/tags/v999.0.0", false, "mismatched tag"],
       [REPO_ROOT, "refs/heads/main", false, "non-tag ref"],
-      [fx("wrong-name", { name: "@other/wrong-name", version: pkg.version }), `refs/tags/v${pkg.version}`, false, "wrong name"],
+      [fx("legacy-name", { name: `@${LEGACY_ORG}/paseo-tabbed-workspaces`, version: pkg.version }), `refs/tags/v${pkg.version}`, false, "legacy org package name"],
       [fx("prerelease", { name: pkg.name, version: "1.0.0-alpha.1" }), "refs/tags/v1.0.0-alpha.1", false, "prerelease"],
       [fx("build-meta", { name: pkg.name, version: "1.0.0+build.1" }), "refs/tags/v1.0.0+build.1", false, "build metadata"],
       [fx("leading-zero", { name: pkg.name, version: "01.0.0" }), "refs/tags/v01.0.0", false, "leading zero"],
@@ -321,8 +368,8 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
     }));
   });
 
-  test("creates the GitHub Release idempotently in a separate least-privilege job after npm publish", async (t) => {
-    const rel = parseWorkflowYaml(readFileSync(path.join(REPO_ROOT, ".github/workflows/release.yml"), "utf8")).jobs.release;
+  test("creates the GitHub Release idempotently with readable summary notes and versioned npm link in a separate least-privilege job after npm publish", async (t) => {
+    const rel = workflow.jobs.release;
     assert.deepEqual(Array.isArray(rel.needs) ? rel.needs : [rel.needs], ["publish"]);
     assert.ok(rel.if === undefined || /^(?:\$\{\{\s*)?success\(\)(?:\s*\}\})?$/.test(String(rel.if).trim()));
     assert.deepEqual(rel.permissions, { contents: "write" });
@@ -341,7 +388,7 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
       `#!/usr/bin/env bash
 set -euo pipefail
 [[ -n "\${GH_TOKEN:-}" ]] || exit 1
-(IFS=$'\\t'; printf '%s\\n' "$*") >> "$TEST_GH_LOG"
+{ printf '%s\\0' "$@"; printf '\\036'; } >> "$TEST_GH_LOG"
 case "$1 $2" in
   "release view") [[ "\${TEST_RELEASE_EXISTS:-0}" == 1 ]] ;;
   "release create") [[ "\${TEST_CREATE_FAIL:-0}" != 1 ]] ;;
@@ -352,35 +399,43 @@ esac
     chmodSync(fakeGh, 0o755);
 
     const runCase = async (name, extra) => {
-      const log = path.join(sandbox, `${name}.tsv`);
+      const log = path.join(sandbox, `${name}.bin`);
       const res = await runBash(step.run, sandbox, {
-        ...process.env,
-        PATH: `${sandbox}:${process.env.PATH}`,
-        GH_TOKEN: "test-token",
-        GITHUB_REF_NAME: "v1.2.3",
-        GITHUB_REPOSITORY: "MagicalWOW/paseo-plugin-tabbed-sidebar",
-        TEST_GH_LOG: log,
-        ...extra,
+        ...process.env, PATH: `${sandbox}:${process.env.PATH}`, GH_TOKEN: "test-token",
+        GITHUB_REF_NAME: "v1.2.3", GITHUB_REPOSITORY: EXPECTED_REPO, TEST_GH_LOG: log, ...extra,
       });
-      const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => l.split("\t")) : [];
+      const calls = existsSync(log) ? readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\0").slice(0, -1)) : [];
       return { ...res, calls };
     };
-    const flag = (argv, name) => argv[argv.indexOf(name) + 1];
+    const flag = (argv, name) => {
+      const i = argv.indexOf(name);
+      return i >= 0 ? argv[i + 1] : argv.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+    };
 
-    const [created, existing, failed] = await Promise.all([
-      runCase("missing", { TEST_RELEASE_EXISTS: "0" }),
+    const [createdPatch, createdFuture, existing, failed] = await Promise.all([
+      runCase("missing-101", { GITHUB_REF_NAME: "v1.0.1", TEST_RELEASE_EXISTS: "0" }),
+      runCase("missing-123", { GITHUB_REF_NAME: "v1.2.3", TEST_RELEASE_EXISTS: "0" }),
       runCase("exists", { TEST_RELEASE_EXISTS: "1" }),
       runCase("fail", { TEST_RELEASE_EXISTS: "0", TEST_CREATE_FAIL: "1" }),
     ]);
 
-    assert.equal(created.status, 0, created.stderr);
-    assert.equal(created.calls.length, 2);
-    assert.deepEqual(created.calls[0].slice(0, 3), ["release", "view", "v1.2.3"]);
-    assert.equal(flag(created.calls[0], "--repo"), "MagicalWOW/paseo-plugin-tabbed-sidebar");
-    assert.deepEqual(created.calls[1].slice(0, 3), ["release", "create", "v1.2.3"]);
-    assert.equal(flag(created.calls[1], "--repo"), "MagicalWOW/paseo-plugin-tabbed-sidebar");
-    assert.ok(created.calls[1].includes("--verify-tag") && created.calls[1].includes("--generate-notes"));
-    assert.equal(created.calls[1].includes("--draft") || created.calls[1].includes("--prerelease"), false);
+    const templates = [[createdPatch, "1.0.1"], [createdFuture, "1.2.3"]].map(([res, version]) => {
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.calls.length, 2);
+      const [view, create] = res.calls;
+      assert.deepEqual(view.slice(0, 3), ["release", "view", `v${version}`]);
+      assert.deepEqual(create.slice(0, 3), ["release", "create", `v${version}`]);
+      assert.deepEqual([flag(view, "--repo"), flag(create, "--repo")], [EXPECTED_REPO, EXPECTED_REPO]);
+      assert.ok(create.includes("--verify-tag") && create.includes("--generate-notes"));
+      assert.ok(!create.includes("--draft") && !create.includes("--prerelease"));
+      const notes = flag(create, "--notes");
+      assert.equal(typeof notes, "string", "release create must provide custom release notes via --notes");
+      assert.ok(notes.includes(`https://www.npmjs.com/package/${EXPECTED_PACKAGE}/v/${version}`));
+      assert.ok(notes.replace(/\[[^\]]*\]\([^)]+\)|https?:\/\/\S+/g, "").trim().length >= 20, "release notes must include readable summary prose");
+      assert.doesNotMatch(notes, LEGACY_ORG_RE);
+      return notes.replaceAll(version, "<VERSION>");
+    });
+    assert.equal(templates[0], templates[1], "release notes should be version-templated without a 1.0.1 special case");
 
     assert.equal(existing.status, 0, existing.stderr);
     assert.equal(existing.calls.length, 1);

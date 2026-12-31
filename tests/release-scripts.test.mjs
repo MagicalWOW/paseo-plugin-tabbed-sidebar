@@ -83,7 +83,7 @@ fi
     );
     chmodSync(checkPath, 0o755);
 
-    const pkg = { name: "@magicalwow/paseo-tabbed-workspaces", version: "1.0.0", license: "MIT", publishConfig: { access: "public" } };
+    const pkg = { name: "@presswow/paseo-tabbed-workspaces", version: "1.0.0", license: "MIT", publishConfig: { access: "public" } };
     writeFileSync(path.join(repoDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
     writeFileSync(path.join(repoDir, "package-lock.json"), `${JSON.stringify({ name: pkg.name, version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: pkg.name, version: "1.0.0", license: "MIT" } } }, null, 2)}\n`);
 
@@ -225,7 +225,7 @@ fi
     assert.equal(await sb.originGit("cat-file", "-t", "refs/tags/v1.0.0"), "tag");
     assert.equal(await sb.originGit("for-each-ref", "--format=%(contents:subject)", "refs/tags/v1.0.0"), "Release v1.0.0");
     assert.deepEqual(readLog(sb.checkLogPath), ["offline=true"]);
-    assert.ok(res.stdout.includes("https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar/actions/workflows/release.yml"));
+    assert.ok(res.stdout.includes("https://github.com/PressWOW/paseo-plugin-tabbed-sidebar/actions/workflows/release.yml"));
   });
 
   test("bin/release bumps patch, security, minor, and major versions cleanly across both manifests, pushes atomically, and never invokes gh", async () => {
@@ -294,7 +294,7 @@ fi
         writeFileSync(path.join(sb.repoDir, "dirty.tmp"), "dirty\n");
         const dry = await sb.deploy(["--dry-run"]);
         assert.equal(dry.status, 0, dry.stderr);
-        assert.ok(dry.stdout.includes("paseo plugin add npm:@magicalwow/paseo-tabbed-workspaces@1.0.0"));
+        assert.ok(dry.stdout.includes("paseo plugin add npm:@presswow/paseo-tabbed-workspaces@1.0.0"));
         assert.ok(dry.stdout.includes("https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"));
         assert.ok(readLog(sb.checkLogPath).includes("offline=true"));
       })(),
