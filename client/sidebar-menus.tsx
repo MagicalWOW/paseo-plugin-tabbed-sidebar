@@ -1,13 +1,13 @@
-import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import {
   type ProjectRef,
   usePaseo,
+  useProject,
   useWorkspace,
   useWorkspaces,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { copyText, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { formatError } from "../shared/errors";
@@ -33,14 +33,13 @@ import {
   handleEnterKey,
   shallowEqualRecord,
   useArchivableDoneWorkspaces,
+  useAsyncAction,
   useSidebarContext,
   type WorkspaceReorderContext,
 } from "./sidebar-ui";
 
 export interface ProjectMenuTarget {
   ref: ProjectRef;
-  name: string;
-  path: string;
   anchor: MenuAnchor;
 }
 
@@ -50,18 +49,28 @@ export interface WorkspaceMenuTarget {
   reorderContext?: WorkspaceReorderContext;
 }
 
+const SUBMENU_SCROLL_PROPS = {
+  bounces: false,
+  nestedScrollEnabled: true,
+  keyboardShouldPersistTaps: "handled" as const,
+};
+
 const staticStyles = StyleSheet.create({
   moveTabScroll: { maxHeight: 220 },
   labelsScroll: { maxHeight: 196 },
-  emptyLabelsText: { paddingHorizontal: 12, paddingVertical: 8, fontSize: 12 },
+  emptyLabelsText: { paddingHorizontal: 12, paddingVertical: 8 },
   addLabelRow: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 4 },
-  addLabelInput: { flex: 1, minWidth: 0, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, fontSize: 12 },
+  addLabelInput: { flex: 1, minWidth: 0, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1 },
   compactControl: { paddingVertical: 8, minHeight: 40 },
   defaultControl: { paddingVertical: 5 },
   addLabelButton: { paddingHorizontal: 9, borderRadius: 6, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-  addLabelButtonText: { fontSize: 12, fontWeight: "500" },
+  addLabelButtonText: { fontWeight: "500" },
   disabledOpacity: { opacity: 0.45 },
 });
+
+function selectProjectMenu(project: PluginProjectSnapshot) {
+  return { displayName: project.displayName, rootPath: project.rootPath };
+}
 
 function selectWorkspaceMenu(workspace: PluginWorkspaceSnapshot) {
   return {
@@ -120,9 +129,13 @@ export function ProjectContextMenu({
 }) {
   const { t } = useSidebarContext();
   const toast = useToast();
+  const project = useProject(target.ref, selectProjectMenu, shallowEqualRecord);
   const [page, setPage] = useState<"root" | "move-tab">("root");
 
   useEffect(() => setPage("root"), [target.ref.key]);
+  useEffect(() => {
+    if (!project) onClose();
+  }, [onClose, project]);
 
   const doneWorkspaceCount = useArchivableDoneWorkspaces(
     target.ref.key,
@@ -154,15 +167,18 @@ export function ProjectContextMenu({
     [currentTabId, t, tabs],
   );
 
+  if (!project) return null;
+
   function handleAction(action: ProjectRootMenuAction) {
+    if (!project) return;
     if (action === "new-workspace") {
       onClose();
       onNewWorkspace(target.ref);
     } else if (action === "copy-path") {
-      copyWithToast(target.path, t("menus.projectPathCopied"), toast, onClose);
+      copyWithToast(project.rootPath, t("menus.projectPathCopied"), toast, onClose);
     } else if (action === "archive-done") {
       onClose();
-      onOpenArchiveDone({ ref: target.ref, name: target.name });
+      onOpenArchiveDone({ ref: target.ref, name: project.displayName });
     } else if (action === "move-to-tab") {
       setPage("move-tab");
     } else {
@@ -175,7 +191,7 @@ export function ProjectContextMenu({
       {page === "move-tab" ? (
         <View>
           <ContextMenuSubHeader title={t("menus.moveToTab")} onBack={() => setPage("root")} />
-          <ScrollView bounces={false} style={staticStyles.moveTabScroll}>
+          <ScrollView {...SUBMENU_SCROLL_PROPS} style={staticStyles.moveTabScroll}>
             {moveTabDestinations.map((dest) => (
               <ContextMenuItem
                 key={dest.tabId}
@@ -197,7 +213,7 @@ export function ProjectContextMenu({
             disabled={saving}
             onPress={() => {
               onClose();
-              onCreateTabForProject({ ref: target.ref, name: target.name });
+              onCreateTabForProject({ ref: target.ref, name: project.displayName });
             }}
           />
         </View>
@@ -227,8 +243,9 @@ function WorkspaceLabelsSubmenu({
   onToggleLabel: (label: string, assigned: boolean) => void;
   onSubmitAddLabel: () => void;
 }) {
-  const { theme, compact, t } = useSidebarContext();
+  const { theme, compact, typography, text, t } = useSidebarContext();
   const hostLabelGroups = useWorkspaces({ hosts: [hostId], groupBy: (item) => item.labels });
+  const assignedSet = useMemo(() => new Set(assignedLabels), [assignedLabels]);
   const allLabels = useMemo(
     () => mergeWorkspaceLabels(assignedLabels, hostLabelGroups.map((group) => group.key)),
     [assignedLabels, hostLabelGroups],
@@ -240,9 +257,9 @@ function WorkspaceLabelsSubmenu({
     <View>
       <ContextMenuSubHeader title={t("menus.labels")} onBack={onBack} />
       {allLabels.length > 0 ? (
-        <ScrollView bounces={false} style={staticStyles.labelsScroll}>
+        <ScrollView {...SUBMENU_SCROLL_PROPS} style={staticStyles.labelsScroll}>
           {allLabels.map((label) => {
-            const isAssigned = assignedLabels.includes(label);
+            const isAssigned = assignedSet.has(label);
             return (
               <ContextMenuItem
                 key={label}
@@ -256,9 +273,7 @@ function WorkspaceLabelsSubmenu({
           })}
         </ScrollView>
       ) : (
-        <Text style={[staticStyles.emptyLabelsText, { color: theme.colors.foregroundMuted }]}>
-          {t("menus.noLabelsYet")}
-        </Text>
+        <Text style={[staticStyles.emptyLabelsText, text.smMuted]}>{t("menus.noLabelsYet")}</Text>
       )}
       <ContextMenuSeparator />
       <View style={staticStyles.addLabelRow}>
@@ -267,7 +282,7 @@ function WorkspaceLabelsSubmenu({
           value={newLabelDraft}
           onChangeText={onChangeDraft}
           onKeyPress={(event) => handleEnterKey(event, onSubmitAddLabel)}
-          onSubmitEditing={onSubmitAddLabel}
+          onSubmitEditing={Platform.OS !== "web" ? onSubmitAddLabel : undefined}
           submitBehavior={Platform.OS === "web" ? undefined : "submit"}
           returnKeyType="done"
           placeholder={t("menus.addLabelPlaceholder")}
@@ -277,6 +292,7 @@ function WorkspaceLabelsSubmenu({
             staticStyles.addLabelInput,
             controlHeightStyle,
             {
+              fontSize: typography.sm,
               borderColor: theme.colors.border,
               backgroundColor: theme.colors.surface2,
               color: theme.colors.foreground,
@@ -294,7 +310,7 @@ function WorkspaceLabelsSubmenu({
             !canAdd ? staticStyles.disabledOpacity : null,
           ]}
         >
-          <Text style={[staticStyles.addLabelButtonText, { color: theme.colors.foreground }]}>
+          <Text style={[staticStyles.addLabelButtonText, { fontSize: typography.sm, color: theme.colors.foreground }]}>
             {t("menus.addLabelAction")}
           </Text>
         </Pressable>
@@ -331,6 +347,9 @@ export function WorkspaceContextMenu({
   const [page, setPage] = useState<"root" | "labels">("root");
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [newLabelDraft, setNewLabelDraft] = useState("");
+  const { busy: mutating, active: activeAction, run } = useAsyncAction<"busy" | "archive">((error) =>
+    toast.error(formatError(error)),
+  );
 
   useEffect(() => {
     setPage("root");
@@ -342,36 +361,6 @@ export function WorkspaceContextMenu({
     if (!workspace) onClose();
   }, [onClose, workspace]);
 
-  const onError = (error: unknown) => toast.error(formatError(error));
-
-  const pinMutation = useMutation({
-    mutationFn: (pinned: boolean) => paseo.workspaces.ref(reference).setPinned(pinned),
-    onSuccess: (_, pinned) => {
-      toast.show(t(pinned ? "menus.workspacePinned" : "menus.workspaceUnpinned"), { variant: "success" });
-      onClose();
-    },
-    onError,
-  });
-
-  const labelMutation = useMutation({
-    mutationFn: ({ label, assigned }: { label: string; assigned: boolean }) =>
-      paseo.workspaces.ref(reference).setLabel(label, { assigned }),
-    onSuccess: (_, { label, assigned }) => {
-      if (assigned) setNewLabelDraft("");
-      toast.show(t(assigned ? "menus.addedLabel" : "menus.removedLabel", { label }), { variant: "success" });
-    },
-    onError,
-  });
-
-  const archiveMutation = useMutation({
-    mutationFn: () => archiveWorkspace(() => paseo.workspaces.ref(reference).archive()),
-    onSuccess: () => {
-      toast.show(t("menus.workspaceArchived"), { variant: "success" });
-      onClose();
-    },
-    onError,
-  });
-
   const liveOrderedKeys = useMemo(() => {
     if (!reorderContext) return null;
     if (!savedProjectWorkspaceOrder?.length) return reorderContext.orderedKeys;
@@ -380,13 +369,15 @@ export function WorkspaceContextMenu({
 
   const workspaceIndex = liveOrderedKeys ? liveOrderedKeys.indexOf(reference.key) : -1;
   const isPinned = Boolean(workspace?.pinnedAt);
+  const archiving = activeAction === "archive";
+
   const rootItems = useMemo(
     () =>
       buildWorkspaceRootMenuItems({
         branch: workspace?.branch,
         isPinned,
         confirmArchive,
-        archiving: archiveMutation.isPending,
+        archiving,
         canMoveUp: Boolean(liveOrderedKeys && workspaceIndex > 0),
         canMoveDown: Boolean(liveOrderedKeys && workspaceIndex >= 0 && workspaceIndex < liveOrderedKeys.length - 1),
         labels: {
@@ -404,16 +395,25 @@ export function WorkspaceContextMenu({
           archiving: t("menus.archiving"),
         },
       }),
-    [archiveMutation.isPending, confirmArchive, isPinned, liveOrderedKeys, t, workspace?.branch, workspaceIndex],
+    [archiving, confirmArchive, isPinned, liveOrderedKeys, t, workspace?.branch, workspaceIndex],
   );
 
   if (!workspace) return null;
 
-  const busy = saving || pinMutation.isPending || labelMutation.isPending || archiveMutation.isPending;
+  const busy = saving || mutating;
+
+  function setLabel(label: string, assigned: boolean, fromDraft = false) {
+    if (saving) return;
+    void run(async () => {
+      await paseo.workspaces.ref(reference).setLabel(label, { assigned });
+      if (assigned && fromDraft) setNewLabelDraft("");
+      toast.show(t(assigned ? "menus.addedLabel" : "menus.removedLabel", { label }), { variant: "success" });
+    });
+  }
 
   function submitAddLabel() {
     const trimmed = newLabelDraft.trim();
-    if (!busy && trimmed) labelMutation.mutate({ label: trimmed, assigned: true });
+    if (trimmed) setLabel(trimmed, true, true);
   }
 
   function handleAction(action: WorkspaceRootMenuAction) {
@@ -423,14 +423,24 @@ export function WorkspaceContextMenu({
     else if (action === "rename") {
       onClose();
       onStartRename(reference);
-    } else if (action === "toggle-pin") pinMutation.mutate(!isPinned);
-    else if (action === "labels") setPage("labels");
-    else if (action === "move-up" || action === "move-down") {
-      if (reorderContext && liveOrderedKeys) {
-        void onMoveWorkspacePosition(reorderContext.projectKey, reference.key, liveOrderedKeys, action === "move-up" ? -1 : 1);
-      }
+    } else if (action === "toggle-pin" && !saving) {
+      const nextPinned = !isPinned;
+      void run(async () => {
+        await paseo.workspaces.ref(reference).setPinned(nextPinned);
+        toast.show(t(nextPinned ? "menus.workspacePinned" : "menus.workspaceUnpinned"), { variant: "success" });
+        onClose();
+      });
+    } else if (action === "labels") setPage("labels");
+    else if ((action === "move-up" || action === "move-down") && reorderContext && liveOrderedKeys) {
+      void onMoveWorkspacePosition(reorderContext.projectKey, reference.key, liveOrderedKeys, action === "move-up" ? -1 : 1);
     } else if (action === "archive") setConfirmArchive(true);
-    else if (action === "confirm-archive") archiveMutation.mutate();
+    else if (action === "confirm-archive" && !saving) {
+      void run(async () => {
+        await archiveWorkspace(() => paseo.workspaces.ref(reference).archive());
+        toast.show(t("menus.workspaceArchived"), { variant: "success" });
+        onClose();
+      }, "archive");
+    }
   }
 
   return (
@@ -443,7 +453,7 @@ export function WorkspaceContextMenu({
           newLabelDraft={newLabelDraft}
           onBack={() => setPage("root")}
           onChangeDraft={setNewLabelDraft}
-          onToggleLabel={(label, assigned) => labelMutation.mutate({ label, assigned })}
+          onToggleLabel={(label, assigned) => setLabel(label, assigned)}
           onSubmitAddLabel={submitAddLabel}
         />
       ) : (

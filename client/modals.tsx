@@ -1,12 +1,6 @@
-import {
-  type ProjectRef,
-  usePaseo,
-  useWorkspace,
-  type WorkspaceRef,
-} from "@getpaseo/plugin/client";
-import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type ProjectRef, usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { formatError } from "../shared/errors";
 import {
@@ -25,6 +19,7 @@ import {
   ModalTextInput,
   shallowEqualRecord,
   useArchivableDoneWorkspaces,
+  useAsyncAction,
   useSidebarContext,
 } from "./sidebar-ui";
 import { resolveTabColorHex, withHexAlpha } from "./theme-metrics";
@@ -57,11 +52,24 @@ const staticStyles = StyleSheet.create({
   },
   actionsRow: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   dangerDivider: { borderTopWidth: 1, paddingTop: 14, gap: 8 },
-  archiveList: { maxHeight: 200, borderRadius: 8, borderWidth: 1 },
-  archiveListContent: { paddingVertical: 4 },
+  archiveList: { borderRadius: 8, borderWidth: 1, paddingVertical: 4 },
   archiveListItem: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: 6 },
   archiveListItemText: { flex: 1, minWidth: 0 },
   archiveBranch: { maxWidth: 110 },
+});
+
+interface TabDraft {
+  name: string;
+  icon: string | null;
+  emoji: string | null;
+  color: TabColorKey | null;
+}
+
+const initTabDraft = (tab: WorkspaceTab | null): TabDraft => ({
+  name: tab?.name ?? "",
+  icon: tab?.icon ?? null,
+  emoji: tab?.emoji ?? null,
+  color: tab?.color ?? null,
 });
 
 function selectRenameWorkspace(w: { id: string; name: string; title: string | null }) {
@@ -73,26 +81,19 @@ function selectArchiveListItem(w: { title: string | null; name: string; branch: 
 }
 
 function TabAppearanceEditor({
-  icon,
-  emoji,
-  color,
+  draft,
   disabled,
-  onChangeIcon,
-  onChangeEmoji,
-  onChangeColor,
+  onPatch,
 }: {
-  icon: string | null;
-  emoji: string | null;
-  color: TabColorKey | null;
+  draft: TabDraft;
   disabled: boolean;
-  onChangeIcon: (next: string | null) => void;
-  onChangeEmoji: (next: string | null) => void;
-  onChangeColor: (next: TabColorKey | null) => void;
+  onPatch: (patch: Partial<TabDraft>) => void;
 }) {
   const { theme, typography, text, t } = useSidebarContext();
+  const { icon, emoji, color } = draft;
   const accentHex = resolveTabColorHex(color ?? undefined);
 
-  const chip = (key: string, label: string, selected: boolean, onPress: () => void, content: React.ReactNode) => (
+  const chip = (key: string, label: string, selected: boolean, onPress: () => void, content: ReactNode) => (
     <Pressable
       key={key}
       accessibilityRole="button"
@@ -122,7 +123,7 @@ function TabAppearanceEditor({
             accessibilityLabel={t("modals.defaultColorLabel")}
             accessibilityState={{ selected: color === null }}
             disabled={disabled}
-            onPress={() => onChangeColor(null)}
+            onPress={() => onPatch({ color: null })}
             style={[
               staticStyles.colorChip,
               {
@@ -143,7 +144,7 @@ function TabAppearanceEditor({
                 accessibilityLabel={t(`colors.${key}`)}
                 accessibilityState={{ selected }}
                 disabled={disabled}
-                onPress={() => onChangeColor(selected ? null : key)}
+                onPress={() => onPatch({ color: selected ? null : key })}
                 style={[
                   staticStyles.colorChip,
                   {
@@ -166,10 +167,7 @@ function TabAppearanceEditor({
             "__clear__",
             t("modals.clearIconLabel"),
             !icon && !emoji,
-            () => {
-              onChangeIcon(null);
-              onChangeEmoji(null);
-            },
+            () => onPatch({ icon: null, emoji: null }),
             <Text style={text.smMuted}>{t("modals.clearIconLabel")}</Text>,
           )}
           {TAB_ICON_NAMES.map((iconName) => {
@@ -178,10 +176,7 @@ function TabAppearanceEditor({
               iconName,
               iconName,
               selected,
-              () => {
-                onChangeEmoji(null);
-                onChangeIcon(selected ? null : iconName);
-              },
+              () => onPatch({ emoji: null, icon: selected ? null : iconName }),
               <Icon
                 name={iconName}
                 size={15}
@@ -198,10 +193,7 @@ function TabAppearanceEditor({
               item,
               item,
               selected,
-              () => {
-                onChangeIcon(null);
-                onChangeEmoji(selected ? null : item);
-              },
+              () => onPatch({ icon: null, emoji: selected ? null : item }),
               <Text style={{ fontSize: typography.base }}>{item}</Text>,
             );
           })}
@@ -212,12 +204,7 @@ function TabAppearanceEditor({
           value={emoji ?? ""}
           onChangeText={(value) => {
             const trimmed = value.trim();
-            if (trimmed) {
-              onChangeIcon(null);
-              onChangeEmoji(truncateCodeUnitsSafely(trimmed, 16));
-            } else {
-              onChangeEmoji(null);
-            }
+            onPatch(trimmed ? { icon: null, emoji: truncateCodeUnitsSafely(trimmed, 16) } : { emoji: null });
           }}
           placeholder={t("modals.emojiPlaceholder")}
           accessibilityLabel={t("modals.emojiInputA11y")}
@@ -252,38 +239,39 @@ export function TabModal({
   onDelete?: (tabId: string) => Promise<void>;
 }) {
   const { theme, typography, text, t } = useSidebarContext();
-  const [name, setName] = useState(tab?.name ?? "");
-  const [icon, setIcon] = useState<string | null>(tab?.icon ?? null);
-  const [emoji, setEmoji] = useState<string | null>(tab?.emoji ?? null);
-  const [color, setColor] = useState<TabColorKey | null>(tab?.color ?? null);
+  const [draft, setDraft] = useState(() => initTabDraft(tab));
+  const { busy: submitting, run } = useAsyncAction();
 
-  useEffect(() => {
-    setName(tab?.name ?? "");
-    setIcon(tab?.icon ?? null);
-    setEmoji(tab?.emoji ?? null);
-    setColor(tab?.color ?? null);
-  }, [tab?.color, tab?.emoji, tab?.icon, tab?.id, tab?.name]);
+  useEffect(() => setDraft(initTabDraft(tab)), [tab?.color, tab?.emoji, tab?.icon, tab?.id, tab?.name]);
 
+  const patchDraft = (patch: Partial<TabDraft>) => setDraft((cur) => ({ ...cur, ...patch }));
+  const isBusy = saving || submitting;
   const isManage = Boolean(tab);
-  const trimmedName = name.trim();
+  const trimmedName = draft.name.trim();
   const hasChanges =
     !tab ||
     trimmedName !== tab.name ||
-    (icon ?? undefined) !== tab.icon ||
-    (emoji ?? undefined) !== tab.emoji ||
-    (color ?? undefined) !== tab.color;
-  const canSubmit = trimmedName.length > 0 && hasChanges && !saving;
+    (draft.icon ?? undefined) !== tab.icon ||
+    (draft.emoji ?? undefined) !== tab.emoji ||
+    (draft.color ?? undefined) !== tab.color;
+  const canSubmit = trimmedName.length > 0 && hasChanges && !isBusy;
+
+  const runGuarded = (action: (() => Promise<void>) | undefined) => {
+    if (action && !isBusy) void run(action);
+  };
 
   function submit() {
     if (!canSubmit) return;
-    if (tab) void onSave?.(tab.id, { name: trimmedName, icon, emoji, color });
-    else void onCreate?.(trimmedName, { icon, emoji, color });
+    const appearance = { icon: draft.icon, emoji: draft.emoji, color: draft.color };
+    if (tab) runGuarded(onSave ? () => onSave(tab.id, { name: trimmedName, ...appearance }) : undefined);
+    else runGuarded(onCreate ? () => onCreate(trimmedName, appearance) : undefined);
   }
 
   return (
     <ModalShell
       title={tab ? t("modals.manageTabTitle", { name: tab.name }) : t("modals.createTabTitle")}
       icon={isManage ? "SlidersHorizontal" : "FolderPlus"}
+      dismissible={!isBusy}
       onClose={onClose}
     >
       {!isManage ? (
@@ -298,35 +286,27 @@ export function TabModal({
         {isManage ? <Text style={[staticStyles.sectionLabel, text.smMuted]}>{t("modals.renameTabLabel")}</Text> : null}
         <ModalTextInput
           autoFocus={!isManage}
-          editable={!saving}
-          value={name}
-          onChangeText={setName}
+          editable={!isBusy}
+          value={draft.name}
+          onChangeText={(name) => patchDraft({ name })}
           onSubmit={submit}
           placeholder={t("modals.tabNamePlaceholder")}
           accessibilityLabel={t(isManage ? "modals.tabNameA11y" : "modals.newTabNameA11y")}
         />
       </View>
 
-      <TabAppearanceEditor
-        icon={icon}
-        emoji={emoji}
-        color={color}
-        disabled={saving}
-        onChangeIcon={setIcon}
-        onChangeEmoji={setEmoji}
-        onChangeColor={setColor}
-      />
+      <TabAppearanceEditor draft={draft} disabled={isBusy} onPatch={patchDraft} />
 
       <View style={staticStyles.actionsRow}>
         <ModalButton
           label={t("modals.cancel")}
-          disabled={saving}
+          disabled={isBusy}
           fontSize={isManage ? typography.tab : undefined}
           onPress={onClose}
         />
         <ModalButton
           variant="primary"
-          label={t(isManage ? (saving ? "modals.saving" : "modals.save") : saving ? "modals.creating" : "modals.createTabButton")}
+          label={t(isManage ? (isBusy ? "modals.saving" : "modals.save") : isBusy ? "modals.creating" : "modals.createTabButton")}
           disabled={!canSubmit}
           fontSize={isManage ? typography.tab : undefined}
           onPress={submit}
@@ -340,18 +320,18 @@ export function TabModal({
             <ModalButton
               flex
               label={t("modals.moveLeft")}
-              disabled={saving || tabIndex <= 0}
+              disabled={isBusy || tabIndex <= 0}
               fontSize={typography.tab}
               leadingIcon={<Icon name="ArrowLeft" size={14} color={theme.colors.foreground} />}
-              onPress={() => void onMove(tab.id, -1)}
+              onPress={() => runGuarded(() => onMove(tab.id, -1))}
             />
             <ModalButton
               flex
               label={t("modals.moveRight")}
-              disabled={saving || tabIndex >= tabCount - 1}
+              disabled={isBusy || tabIndex >= tabCount - 1}
               fontSize={typography.tab}
               trailingIcon={<Icon name="ArrowRight" size={14} color={theme.colors.foreground} />}
-              onPress={() => void onMove(tab.id, 1)}
+              onPress={() => runGuarded(() => onMove(tab.id, 1))}
             />
           </View>
         </View>
@@ -363,9 +343,9 @@ export function TabModal({
           <ModalButton
             variant="danger"
             label={t("modals.deleteTabButton")}
-            disabled={saving}
+            disabled={isBusy}
             leadingIcon={<Icon name="Trash2" size={14} color={theme.colors.statusDanger} />}
-            onPress={() => void onDelete(tab.id)}
+            onPress={() => runGuarded(() => onDelete(tab.id))}
           />
         </View>
       ) : null}
@@ -384,40 +364,39 @@ export function RenameWorkspaceModal({
   const workspace = useWorkspace(reference, selectRenameWorkspace, shallowEqualRecord);
   const paseo = usePaseo();
   const toast = useToast();
-  const [titleDraft, setTitleDraft] = useState("");
+  const currentTitle = workspace ? workspace.title?.trim() || workspace.name : "";
+  const [titleDraft, setTitleDraft] = useState(currentTitle);
+  const initializedKeyRef = useRef<string | null>(workspace ? reference.key : null);
+  const { busy, run } = useAsyncAction((error) => toast.error(formatError(error)));
 
   useEffect(() => {
-    if (workspace) setTitleDraft(workspace.title ?? workspace.name);
-  }, [workspace?.id]);
-
-  const renameMutation = useMutation({
-    mutationFn: (nextTitle: string | null) => paseo.workspaces.ref(reference).setTitle(nextTitle),
-    onSuccess: (_, nextTitle) => {
-      toast.show(t(nextTitle ? "menus.workspaceRenamed" : "menus.workspaceTitleReset"), { variant: "success" });
-      onClose();
-    },
-    onError: (error) => toast.error(formatError(error)),
-  });
+    if (!workspace || initializedKeyRef.current === reference.key) return;
+    initializedKeyRef.current = reference.key;
+    setTitleDraft(workspace.title?.trim() || workspace.name);
+  }, [reference.key, workspace]);
 
   const trimmed = titleDraft.trim();
-  const canRename =
-    Boolean(workspace) &&
-    !renameMutation.isPending &&
-    trimmed.length > 0 &&
-    trimmed !== (workspace?.title ?? workspace?.name);
+  const canRename = Boolean(workspace) && !busy && trimmed.length > 0 && trimmed !== currentTitle;
+  const triggerRename = (nextTitle: string | null) => {
+    void run(async () => {
+      await paseo.workspaces.ref(reference).setTitle(nextTitle);
+      toast.show(t(nextTitle ? "menus.workspaceRenamed" : "menus.workspaceTitleReset"), { variant: "success" });
+      onClose();
+    });
+  };
   const submit = () => {
-    if (canRename) renameMutation.mutate(trimmed);
+    if (canRename) triggerRename(trimmed);
   };
 
   return (
-    <ModalShell title={t("modals.renameWorkspaceTitle")} icon="Pencil" onClose={onClose}>
+    <ModalShell title={t("modals.renameWorkspaceTitle")} icon="Pencil" dismissible={!busy} onClose={onClose}>
       {!workspace ? (
         <Text style={text.tabMuted}>{t("modals.workspaceUnavailable")}</Text>
       ) : (
         <>
           <ModalTextInput
             autoFocus
-            editable={!renameMutation.isPending}
+            editable={!busy}
             value={titleDraft}
             onChangeText={setTitleDraft}
             onSubmit={submit}
@@ -426,12 +405,12 @@ export function RenameWorkspaceModal({
           />
           <View style={staticStyles.actionsRow}>
             {workspace.title ? (
-              <ModalButton label={t("modals.reset")} disabled={renameMutation.isPending} onPress={() => renameMutation.mutate(null)} />
+              <ModalButton label={t("modals.reset")} disabled={busy} onPress={() => triggerRename(null)} />
             ) : null}
-            <ModalButton label={t("modals.cancel")} disabled={renameMutation.isPending} onPress={onClose} />
+            <ModalButton label={t("modals.cancel")} disabled={busy} onPress={onClose} />
             <ModalButton
               variant="primary"
-              label={t(renameMutation.isPending ? "modals.saving" : "modals.save")}
+              label={t(busy ? "modals.saving" : "modals.save")}
               disabled={!canRename}
               onPress={submit}
             />
@@ -452,32 +431,30 @@ export function ConfirmArchiveWorkspaceModal({
   const { theme, text, t } = useSidebarContext();
   const paseo = usePaseo();
   const toast = useToast();
-
-  const archiveMutation = useMutation({
-    mutationFn: () => archiveWorkspace(() => paseo.workspaces.ref(target.ref).archive()),
-    onSuccess: () => {
-      toast.show(t("menus.workspaceArchived"), { variant: "success" });
-      onClose();
-    },
-    onError: (error) => toast.error(formatError(error)),
-  });
+  const { busy, run } = useAsyncAction((error) => toast.error(formatError(error)));
 
   return (
     <ModalShell
       title={t("modals.archiveWorkspaceTitle")}
       icon="Archive"
       iconColor={theme.colors.statusDanger}
-      dismissible={!archiveMutation.isPending}
+      dismissible={!busy}
       onClose={onClose}
     >
       <Text style={text.base}>{t("modals.archiveWorkspaceConfirm", { title: target.title })}</Text>
       <View style={staticStyles.actionsRow}>
-        <ModalButton label={t("modals.cancel")} disabled={archiveMutation.isPending} onPress={onClose} />
+        <ModalButton label={t("modals.cancel")} disabled={busy} onPress={onClose} />
         <ModalButton
           variant="danger"
-          label={t(archiveMutation.isPending ? "menus.archiving" : "modals.archiveWorkspaceButton")}
-          disabled={archiveMutation.isPending}
-          onPress={() => archiveMutation.mutate()}
+          label={t(busy ? "menus.archiving" : "modals.archiveWorkspaceButton")}
+          disabled={busy}
+          onPress={() =>
+            void run(async () => {
+              await archiveWorkspace(() => paseo.workspaces.ref(target.ref).archive());
+              toast.show(t("menus.workspaceArchived"), { variant: "success" });
+              onClose();
+            })
+          }
         />
       </View>
     </ModalShell>
@@ -522,36 +499,18 @@ export function ArchiveDoneWorkspacesModal({
     activeWorkspaceKey,
     showBackgroundWorkspaces,
   );
+  const [archivingSnapshot, setArchivingSnapshot] = useState<readonly WorkspaceRef[] | null>(null);
+  const { busy, run } = useAsyncAction((error) => toast.error(formatError(error)));
 
-  const bulkArchiveMutation = useMutation({
-    mutationFn: async (refs: readonly WorkspaceRef[]) => {
-      const results = await Promise.allSettled(
-        refs.map((ref) => archiveWorkspace(() => paseo.workspaces.ref(ref).archive())),
-      );
-      let succeeded = 0;
-      let firstError: string | null = null;
-      for (const result of results) {
-        if (result.status === "fulfilled") succeeded += 1;
-        else if (!firstError) firstError = formatError(result.reason);
-      }
-      return { succeeded, total: refs.length, firstError };
-    },
-    onSuccess: ({ succeeded, total, firstError }) => {
-      if (firstError) toast.error(t("modals.archivedDonePartialError", { succeeded, total, error: firstError }));
-      else if (succeeded > 0) toast.show(t("modals.archivedDoneToast", { count: succeeded }), { variant: "success" });
-      onClose();
-    },
-    onError: (error) => toast.error(formatError(error)),
-  });
-
-  const count = doneWorkspaces.length;
+  const displayedWorkspaces = busy && archivingSnapshot ? archivingSnapshot : doneWorkspaces;
+  const count = displayedWorkspaces.length;
 
   return (
     <ModalShell
       title={t("modals.archiveDoneTitle")}
       icon="Archive"
       iconColor={theme.colors.statusDanger}
-      dismissible={!bulkArchiveMutation.isPending}
+      dismissible={!busy}
       onClose={onClose}
     >
       <Text style={text.base}>
@@ -560,28 +519,48 @@ export function ArchiveDoneWorkspacesModal({
       <Text style={[staticStyles.smallHint, text.smMuted]}>{t("modals.archiveDoneExclusions")}</Text>
 
       {count > 0 ? (
-        <ScrollView
-          bounces={false}
+        <View
           style={[
             staticStyles.archiveList,
             { borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 },
           ]}
-          contentContainerStyle={staticStyles.archiveListContent}
         >
-          {doneWorkspaces.map((ref) => (
+          {displayedWorkspaces.map((ref) => (
             <ArchiveDoneWorkspaceItem key={ref.key} reference={ref} />
           ))}
-        </ScrollView>
+        </View>
       ) : null}
 
       <View style={staticStyles.actionsRow}>
-        <ModalButton label={t("modals.cancel")} disabled={bulkArchiveMutation.isPending} onPress={onClose} />
+        <ModalButton label={t("modals.cancel")} disabled={busy} onPress={onClose} />
         {count > 0 ? (
           <ModalButton
             variant="danger"
-            label={bulkArchiveMutation.isPending ? t("menus.archiving") : t("modals.archiveDoneButton", { count })}
-            disabled={bulkArchiveMutation.isPending}
-            onPress={() => bulkArchiveMutation.mutate(doneWorkspaces)}
+            label={busy ? t("menus.archiving") : t("modals.archiveDoneButton", { count })}
+            disabled={busy}
+            onPress={() => {
+              if (doneWorkspaces.length === 0) return;
+              const snapshot = [...doneWorkspaces];
+              void run(async () => {
+                setArchivingSnapshot(snapshot);
+                try {
+                  const results = await Promise.allSettled(
+                    snapshot.map((ref) => archiveWorkspace(() => paseo.workspaces.ref(ref).archive())),
+                  );
+                  let succeeded = 0;
+                  let firstError: string | null = null;
+                  for (const result of results) {
+                    if (result.status === "fulfilled") succeeded += 1;
+                    else if (!firstError) firstError = formatError(result.reason);
+                  }
+                  if (firstError) toast.error(t("modals.archivedDonePartialError", { succeeded, total: snapshot.length, error: firstError }));
+                  else if (succeeded > 0) toast.show(t("modals.archivedDoneToast", { count: succeeded }), { variant: "success" });
+                  onClose();
+                } finally {
+                  setArchivingSnapshot(null);
+                }
+              });
+            }}
           />
         ) : null}
       </View>

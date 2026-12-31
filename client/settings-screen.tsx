@@ -19,6 +19,7 @@ import {
   type TabbedSidebarSettings,
   tabbedSidebarSettings,
 } from "../shared/settings";
+import { useAsyncAction, useSerializedSettingsSave } from "./sidebar-ui";
 import { computeSidebarTypography, resolveTabColorHex } from "./theme-metrics";
 import { messages } from "./translations";
 
@@ -41,6 +42,8 @@ type BooleanSettingKey =
 
 const staticStyles = StyleSheet.create({
   root: { gap: 20 },
+  errorRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  errorText: { flex: 1 },
   tabActionsRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   tabActionsWrap: { flexWrap: "wrap" },
   tabColorSwatch: { width: 10, height: 10, borderRadius: 5 },
@@ -62,15 +65,15 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
   const toast = useToast();
   const [newTabDraft, setNewTabDraft] = useState("");
   const [inputResetKey, setInputResetKey] = useState(0);
+  const { busy: creatingTab, run: runCreate } = useAsyncAction();
   const typography = useMemo(() => computeSidebarTypography(theme), [theme]);
+  const enqueueHostSave = useSerializedSettingsSave(settings);
 
   const assignments = settings.status === "ready" ? settings.values.assignments : null;
   const assignedCountsByTab = useMemo(() => {
     const counts = new Map<string, number>();
     if (!assignments) return counts;
-    for (const tabId of Object.values(assignments)) {
-      counts.set(tabId, (counts.get(tabId) ?? 0) + 1);
-    }
+    for (const tabId of Object.values(assignments)) counts.set(tabId, (counts.get(tabId) ?? 0) + 1);
     return counts;
   }, [assignments]);
 
@@ -84,6 +87,7 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
             <SettingsAction
               label={t(settings.status === "error" ? "settings.loadError" : "settings.invalidTitle")}
               hint={settings.error}
+              error={settings.saveError}
               actionLabel={t(settings.status === "error" ? "settings.retry" : "settings.resetToDefaults")}
               disabled={settings.status === "invalid" && settings.saving}
               onPress={() => void (settings.status === "error" ? settings.reload() : settings.reset())}
@@ -94,13 +98,19 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
     );
   }
 
-  const { values, revision, saving } = settings;
+  const { values, saving } = settings;
   const compact = layout.compact;
   const buttonFontSize = compact ? typography.tab : typography.sm;
 
-  async function saveNext(next: TabbedSidebarSettings, successMessage?: string): Promise<boolean> {
-    const ok = await settings.save(next, revision);
-    if (ok && successMessage) toast.show(successMessage, { variant: "success" });
+  async function saveUpdate(
+    updater: (current: TabbedSidebarSettings) => TabbedSidebarSettings | null,
+    successMessage?: string | (() => string | undefined),
+  ): Promise<boolean> {
+    const ok = await enqueueHostSave(updater);
+    if (ok && successMessage) {
+      const msg = typeof successMessage === "function" ? successMessage() : successMessage;
+      if (msg) toast.show(msg, { variant: "success" });
+    }
     return ok;
   }
 
@@ -111,7 +121,7 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
       hint={t(`settings.${key}.hint`)}
       value={values[key]}
       disabled={saving}
-      onValueChange={(value) => void saveNext({ ...values, [key]: value })}
+      onValueChange={(value) => void saveUpdate((cur) => (cur[key] === value ? null : { ...cur, [key]: value }))}
     />
   );
 
@@ -127,7 +137,9 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
       value={values[field]}
       options={options}
       disabled={saving}
-      onValueChange={(nextValue) => void saveNext({ ...values, [field]: nextValue })}
+      onValueChange={(nextValue) =>
+        void saveUpdate((cur) => (cur[field] === nextValue ? null : { ...cur, [field]: nextValue }))
+      }
     />
   );
 
@@ -159,9 +171,12 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
   return (
     <View style={staticStyles.root}>
       {settings.saveError ? (
-        <Text style={{ fontSize: typography.tab, color: theme.colors.statusDanger }}>
-          {t("settings.saveFailed", { error: settings.saveError })}
-        </Text>
+        <View style={staticStyles.errorRow}>
+          <Text style={[staticStyles.errorText, { fontSize: typography.tab, color: theme.colors.statusDanger }]}>
+            {t("settings.saveFailed", { error: settings.saveError })}
+          </Text>
+          {renderTabAction(t("settings.retry"), t("settings.retry"), saving, () => void settings.reload())}
+        </View>
       ) : null}
 
       <SettingsSection title={t("settings.navigationAndTabs")}>
@@ -208,18 +223,26 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
           {newTabDraft.trim().length > 0 ? (
             <SettingsAction
               label={t("settings.addTab.createLabel", { name: newTabDraft.trim() })}
-              actionLabel={t(saving ? "settings.addTab.creating" : "settings.addTab.createAction")}
-              disabled={saving}
+              actionLabel={t(creatingTab ? "settings.addTab.creating" : "settings.addTab.createAction")}
+              disabled={saving || creatingTab}
               onPress={() => {
-                const created = addWorkspaceTab(values, newTabDraft);
-                if (!created) return;
-                void saveNext(
-                  created.next,
-                  t("settings.addTab.createdToast", { name: created.tab.name }),
-                ).then((ok) => {
-                  if (!ok) return;
-                  setNewTabDraft("");
-                  setInputResetKey((v) => v + 1);
+                if (saving) return;
+                const draft = newTabDraft;
+                void runCreate(async () => {
+                  let createdName: string | undefined;
+                  const ok = await saveUpdate(
+                    (cur) => {
+                      const created = addWorkspaceTab(cur, draft);
+                      if (!created) return null;
+                      createdName = created.tab.name;
+                      return created.next;
+                    },
+                    () => (createdName ? t("settings.addTab.createdToast", { name: createdName }) : undefined),
+                  );
+                  if (ok && createdName) {
+                    setNewTabDraft("");
+                    setInputResetKey((v) => v + 1);
+                  }
                 });
               }}
             />
@@ -242,26 +265,25 @@ export function TabbedSidebarSettingsScreen({ theme, layout }: PluginSurfaceProp
                     ) : colorHex ? (
                       <View style={[staticStyles.tabColorSwatch, { backgroundColor: colorHex }]} />
                     ) : null}
-                    {renderTabAction(t("settings.tabUp"), t("settings.moveTabUpA11y", { name: tab.name }), saving || index === 0, () => {
-                      const next = moveWorkspaceTab(values, tab.id, -1);
-                      if (next) void saveNext(next);
-                    })}
+                    {renderTabAction(
+                      t("settings.tabUp"),
+                      t("settings.moveTabUpA11y", { name: tab.name }),
+                      saving || index === 0,
+                      () => void saveUpdate((cur) => moveWorkspaceTab(cur, tab.id, -1)),
+                    )}
                     {renderTabAction(
                       t("settings.tabDown"),
                       t("settings.moveTabDownA11y", { name: tab.name }),
                       saving || index === values.tabs.length - 1,
-                      () => {
-                        const next = moveWorkspaceTab(values, tab.id, 1);
-                        if (next) void saveNext(next);
-                      },
+                      () => void saveUpdate((cur) => moveWorkspaceTab(cur, tab.id, 1)),
                     )}
                     {renderTabAction(
                       t("settings.tabDelete"),
                       t("settings.deleteTabA11y", { name: tab.name }),
                       saving,
                       () =>
-                        void saveNext(
-                          deleteWorkspaceTab(values, tab.id),
+                        void saveUpdate(
+                          (cur) => deleteWorkspaceTab(cur, tab.id),
                           t("settings.deletedTabToast", { name: tab.name }),
                         ),
                       true,

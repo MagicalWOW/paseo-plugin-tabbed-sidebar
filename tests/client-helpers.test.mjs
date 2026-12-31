@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { computeContextMenuPosition } from "../client/context-menu-position.ts";
 import { compareWorkspaces } from "../client/workspace-sort.ts";
+import { formatError } from "../shared/errors.ts";
 
 function makeWorkspace(overrides = {}) {
   return {
@@ -138,5 +139,27 @@ describe("client/context-menu-position computeContextMenuPosition", () => {
     });
     assert.equal(oversized.left, 8);
     assert.equal(oversized.top, 8);
+  });
+});
+
+describe("shared/errors formatError", () => {
+  test("extracts messages from Errors, plain error-like objects, and null-prototype objects without throwing", () => {
+    assert.equal(formatError(new Error("disk full")), "disk full");
+    assert.equal(formatError(new Error("")), "Error");
+
+    const nameless = new Error("");
+    nameless.name = "";
+    assert.equal(formatError(nameless), "Unknown error");
+
+    assert.equal(formatError({ message: "boom" }), "boom");
+    assert.equal(formatError({ message: "" }), "[object Object]");
+
+    const nullProto = Object.create(null);
+    assert.equal(formatError(nullProto), "Unknown error");
+
+    const nullProtoWithMsg = Object.assign(Object.create(null), { message: "null-proto boom" });
+    assert.equal(formatError(nullProtoWithMsg), "null-proto boom");
+
+    assert.equal(formatError("raw failure"), "raw failure");
   });
 });

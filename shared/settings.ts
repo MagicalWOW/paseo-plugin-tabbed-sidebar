@@ -37,7 +37,7 @@ export const TAB_ICON_NAMES = [
   "Heart",
   "Flame",
   "Inbox",
-  "Home",
+  "House",
 ] as const;
 
 export const QUICK_TAB_EMOJIS = [
@@ -188,7 +188,8 @@ export function sortByCustomOrder<T>(
   if (!customOrder?.length) {
     return fallbackCompare ? [...items].sort(fallbackCompare) : [...items];
   }
-  const rank = new Map(customOrder.map((key, index) => [key, index]));
+  const rank = new Map<string, number>();
+  for (let i = 0; i < customOrder.length; i += 1) rank.set(customOrder[i]!, i);
   return [...items].sort((a, b) => {
     const aRank = rank.get(getKey(a));
     const bRank = rank.get(getKey(b));
@@ -374,7 +375,8 @@ export function reorderWorkspaceTabs(
     position,
   );
   if (!reorderedIds) return null;
-  const byId = new Map(settings.tabs.map((tab) => [tab.id, tab]));
+  const byId = new Map<string, WorkspaceTab>();
+  for (const tab of settings.tabs) byId.set(tab.id, tab);
   return { ...settings, tabs: reorderedIds.map((id) => byId.get(id)!) };
 }
 

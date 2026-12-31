@@ -219,6 +219,65 @@ export function shouldShowEmptyState(input: {
   return input.activeProjectCount === 0 && !input.showNoProjectSection && input.pinnedCount === 0;
 }
 
+export function buildVisibleWorkspaceForest<T extends { readonly key: string }>(
+  orderedWorkspaces: readonly T[],
+  childrenByParentKey: ReadonlyMap<string, readonly T[]>,
+): { roots: T[]; childrenByParent: Map<string, T[]> } {
+  if (childrenByParentKey.size === 0) {
+    return { roots: [...orderedWorkspaces], childrenByParent: new Map() };
+  }
+  const rankByKey = new Map<string, number>();
+  for (let i = 0; i < orderedWorkspaces.length; i += 1) rankByKey.set(orderedWorkspaces[i]!.key, i);
+
+  const rawChildrenByParent = new Map<string, T[]>();
+  const childKeys = new Set<string>();
+
+  for (const parent of orderedWorkspaces) {
+    const rawChildren = childrenByParentKey.get(parent.key);
+    if (!rawChildren?.length) continue;
+    const visibleChildren = rawChildren
+      .filter((child) => child.key !== parent.key && rankByKey.has(child.key))
+      .sort((a, b) => rankByKey.get(a.key)! - rankByKey.get(b.key)!);
+    if (visibleChildren.length > 0) {
+      rawChildrenByParent.set(parent.key, visibleChildren);
+      for (const child of visibleChildren) childKeys.add(child.key);
+    }
+  }
+
+  const visited = new Set<string>();
+  const childrenByParent = new Map<string, T[]>();
+  const roots: T[] = [];
+
+  const traverse = (node: T) => {
+    const candidates = rawChildrenByParent.get(node.key);
+    if (!candidates?.length) return;
+    const accepted: T[] = [];
+    for (const child of candidates) {
+      if (visited.has(child.key)) continue;
+      visited.add(child.key);
+      accepted.push(child);
+      traverse(child);
+    }
+    if (accepted.length > 0) childrenByParent.set(node.key, accepted);
+  };
+
+  const visitRoot = (item: T) => {
+    visited.add(item.key);
+    roots.push(item);
+    traverse(item);
+  };
+
+  for (const item of orderedWorkspaces) {
+    if (!childKeys.has(item.key) && !visited.has(item.key)) visitRoot(item);
+  }
+  // Promote any unvisited nodes from disconnected parent cycles so nothing ever disappears.
+  for (const item of orderedWorkspaces) {
+    if (!visited.has(item.key)) visitRoot(item);
+  }
+
+  return { roots, childrenByParent };
+}
+
 export function shallowEqualRecord<T extends Record<string, unknown>>(
   left: T | null,
   right: T | null,

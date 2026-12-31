@@ -8,6 +8,7 @@ import {
 } from "../client/sidebar-actions.ts";
 import {
   applyScopedProjectOrder,
+  buildVisibleWorkspaceForest,
   compareAttentionWorkspaces,
   cycleVisibleTabId,
   getProjectReorderGroupKeys,
@@ -263,6 +264,329 @@ describe("tab navigation and attention jump helpers", () => {
     await Promise.resolve();
     assert.deepEqual(afterClear, []);
     unsub2();
+  });
+
+  test("sidebar action bus shares state across separate module bundles via globalThis bridge", async (t) => {
+    clearPendingSidebarAction();
+    t.after(clearPendingSidebarAction);
+    const secondBundle = await import("../client/sidebar-actions.ts?bundle=second-host");
+    assert.notEqual(
+      secondBundle.dispatchSidebarAction,
+      dispatchSidebarAction,
+      "expected a distinct module evaluation to simulate a second bundle/host",
+    );
+
+    const received = [];
+    // Queue on bundle A, deliver on bundle B.
+    dispatchSidebarAction({ type: "tab.select", index: 2 });
+    const unsubB = secondBundle.registerSidebarActionListener((command) => received.push(command));
+    t.after(unsubB);
+    await Promise.resolve();
+    assert.deepEqual(received, [{ type: "tab.select", index: 2 }]);
+
+    // Mounted dispatch on bundle A reaches listener registered on bundle B.
+    dispatchSidebarAction({ type: "tab.next" });
+    assert.deepEqual(received, [
+      { type: "tab.select", index: 2 },
+      { type: "tab.next" },
+    ]);
+
+    unsubB();
+
+    // Pending command queued on bundle B can be cleared by bundle A.
+    secondBundle.dispatchSidebarAction({ type: "tab.create" });
+    clearPendingSidebarAction();
+    const afterClear = [];
+    const unsubA = registerSidebarActionListener((command) => afterClear.push(command));
+    t.after(unsubA);
+    await Promise.resolve();
+    assert.deepEqual(afterClear, []);
+    unsubA();
+  });
+
+  test("sidebar action bus manages overlapping listener stacks on mount, unmount, and queued delivery", async (t) => {
+    clearPendingSidebarAction();
+    t.after(clearPendingSidebarAction);
+
+    // Overlapping mount while a pending command is queued: only the newest top-of-stack listener receives it.
+    const queuedA = [];
+    const queuedB = [];
+    dispatchSidebarAction({ type: "tab.select", index: 1 });
+    const unsubQueuedA = registerSidebarActionListener((cmd) => queuedA.push(cmd));
+    t.after(unsubQueuedA);
+    const unsubQueuedB = registerSidebarActionListener((cmd) => queuedB.push(cmd));
+    t.after(unsubQueuedB);
+    await Promise.resolve();
+    assert.deepEqual(queuedA, []);
+    assert.deepEqual(queuedB, [{ type: "tab.select", index: 1 }]);
+    unsubQueuedB();
+    unsubQueuedA();
+
+    const receivedA = [];
+    const receivedB = [];
+
+    const unsubA = registerSidebarActionListener((cmd) => receivedA.push(cmd));
+    t.after(unsubA);
+    const unsubB = registerSidebarActionListener((cmd) => receivedB.push(cmd));
+    t.after(unsubB);
+
+    // Top of stack (B) receives actions while both are mounted.
+    dispatchSidebarAction({ type: "tab.next" });
+    assert.deepEqual(receivedA, []);
+    assert.deepEqual(receivedB, [{ type: "tab.next" }]);
+
+    // Unmounting B restores A as active listener.
+    unsubB();
+    dispatchSidebarAction({ type: "tab.previous" });
+    assert.deepEqual(receivedA, [{ type: "tab.previous" }]);
+    assert.deepEqual(receivedB, [{ type: "tab.next" }]);
+
+    // Re-stacking B and unmounting A first leaves B active.
+    const unsubB2 = registerSidebarActionListener((cmd) => receivedB.push(cmd));
+    t.after(unsubB2);
+    unsubA();
+    dispatchSidebarAction({ type: "attention.next" });
+    assert.deepEqual(receivedA, [{ type: "tab.previous" }]);
+    assert.deepEqual(receivedB, [{ type: "tab.next" }, { type: "attention.next" }]);
+
+    unsubB2();
+  });
+
+  test("sidebar action bus handles StrictMode double-register/unsubscribe before microtask delivery", async (t) => {
+    clearPendingSidebarAction();
+    t.after(clearPendingSidebarAction);
+    const receivedFirst = [];
+    const receivedSecond = [];
+
+    dispatchSidebarAction({ type: "tab.create" });
+
+    // Simulate React StrictMode mount -> cleanup -> remount in the same synchronous tick.
+    const unsubFirst = registerSidebarActionListener((cmd) => receivedFirst.push(cmd));
+    t.after(unsubFirst);
+    unsubFirst();
+    const unsubSecond = registerSidebarActionListener((cmd) => receivedSecond.push(cmd));
+    t.after(unsubSecond);
+
+    await Promise.resolve();
+    assert.deepEqual(receivedFirst, []);
+    assert.deepEqual(receivedSecond, [{ type: "tab.create" }]);
+    unsubSecond();
+
+    // Unsubscribing before microtask with no replacement drops delivery for that listener
+    // while keeping the pending command available for a later mount.
+    const dropped = [];
+    const later = [];
+    dispatchSidebarAction({ type: "tab.next" });
+    const unsubEarly = registerSidebarActionListener((cmd) => dropped.push(cmd));
+    t.after(unsubEarly);
+    unsubEarly();
+    await Promise.resolve();
+    assert.deepEqual(dropped, []);
+
+    const unsubLater = registerSidebarActionListener((cmd) => later.push(cmd));
+    t.after(unsubLater);
+    await Promise.resolve();
+    assert.deepEqual(later, [{ type: "tab.next" }]);
+    unsubLater();
+  });
+
+  test("sidebar action bus drops expired pending commands after 15s TTL and delivers within TTL", async (t) => {
+    clearPendingSidebarAction();
+    t.after(clearPendingSidebarAction);
+    let now = 1_000_000;
+    t.mock.method(Date, "now", () => now);
+
+    // Just within TTL (15_000ms) -> delivered.
+    dispatchSidebarAction({ type: "tab.next" });
+    now += 15_000;
+    const withinTtl = [];
+    const unsub1 = registerSidebarActionListener((cmd) => withinTtl.push(cmd));
+    t.after(unsub1);
+    await Promise.resolve();
+    assert.deepEqual(withinTtl, [{ type: "tab.next" }]);
+    unsub1();
+
+    // Past TTL (15_001ms) -> silently dropped.
+    dispatchSidebarAction({ type: "tab.previous" });
+    now += 15_001;
+    const expired = [];
+    const unsub2 = registerSidebarActionListener((cmd) => expired.push(cmd));
+    t.after(unsub2);
+    await Promise.resolve();
+    assert.deepEqual(expired, []);
+    unsub2();
+  });
+
+  test("sidebar action bus clears pending command on ensureViewActive sync throw or async rejection without clobbering newer commands", async (t) => {
+    clearPendingSidebarAction();
+    t.after(clearPendingSidebarAction);
+
+    // Sync throw does not propagate and clears pending command.
+    assert.doesNotThrow(() => {
+      dispatchSidebarAction({ type: "tab.next" }, () => {
+        throw new Error("sidebar activation failed synchronously");
+      });
+    });
+    const afterSyncThrow = [];
+    const unsub1 = registerSidebarActionListener((cmd) => afterSyncThrow.push(cmd));
+    t.after(unsub1);
+    await Promise.resolve();
+    assert.deepEqual(afterSyncThrow, []);
+    unsub1();
+
+    // Async rejection clears pending command once settled.
+    dispatchSidebarAction({ type: "tab.previous" }, () => Promise.reject(new Error("async failure")));
+    await Promise.resolve();
+    await Promise.resolve();
+    const afterAsyncReject = [];
+    const unsub2 = registerSidebarActionListener((cmd) => afterAsyncReject.push(cmd));
+    t.after(unsub2);
+    await Promise.resolve();
+    assert.deepEqual(afterAsyncReject, []);
+    unsub2();
+
+    // A stale rejection from an earlier dispatch must not clear a newer pending command.
+    let rejectFirst;
+    const firstPromise = new Promise((_, reject) => {
+      rejectFirst = reject;
+    });
+    dispatchSidebarAction({ type: "tab.next" }, () => firstPromise);
+    dispatchSidebarAction({ type: "tab.create" }, () => Promise.resolve());
+    rejectFirst(new Error("stale activation failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const afterSupersede = [];
+    const unsub3 = registerSidebarActionListener((cmd) => afterSupersede.push(cmd));
+    t.after(unsub3);
+    await Promise.resolve();
+    assert.deepEqual(afterSupersede, [{ type: "tab.create" }]);
+    unsub3();
+  });
+});
+
+describe("workspace forest hierarchy (buildVisibleWorkspaceForest)", () => {
+  function flattenForest(forest) {
+    const visited = [];
+    const walk = (nodes, depth) => {
+      for (const node of nodes) {
+        visited.push({ key: node.key, depth });
+        const children = forest.childrenByParent.get(node.key);
+        if (children) walk(children, depth + 1);
+      }
+    };
+    walk(forest.roots, 0);
+    return visited;
+  }
+
+  test("preserves depth >= 4 nesting, custom ordering at every level, and promotes children of hidden parents", () => {
+    const nodes = [
+      "r2",
+      "orphan-child",
+      "r1",
+      "d1",
+      "d2-first",
+      "d2-second",
+      "d3",
+      "d4-first",
+      "d4-second",
+      "d5",
+      "c-first",
+      "c-second",
+    ].map((key) => ({ key }));
+    const byKey = new Map(nodes.map((n) => [n.key, n]));
+    const hiddenChild = { key: "hidden-not-in-visible" };
+
+    // Supply children reversed at depth 1, depth 2, and depth 4; include hidden child and hidden parent.
+    const childrenByParentKey = new Map([
+      ["hidden-parent", [byKey.get("orphan-child")]],
+      ["r1", [hiddenChild, byKey.get("d1")]],
+      ["d1", [byKey.get("d2-second"), byKey.get("d2-first")]],
+      ["d2-first", [byKey.get("d3")]],
+      ["d3", [byKey.get("d4-second"), byKey.get("d4-first")]],
+      ["d4-first", [byKey.get("d5")]],
+      ["r2", [byKey.get("c-second"), byKey.get("c-first")]],
+    ]);
+
+    const forest = buildVisibleWorkspaceForest(nodes, childrenByParentKey);
+    const flat = flattenForest(forest);
+
+    assert.deepEqual(
+      forest.roots.map((n) => n.key),
+      ["r2", "orphan-child", "r1"],
+    );
+    assert.deepEqual(flat, [
+      { key: "r2", depth: 0 },
+      { key: "c-first", depth: 1 },
+      { key: "c-second", depth: 1 },
+      { key: "orphan-child", depth: 0 },
+      { key: "r1", depth: 0 },
+      { key: "d1", depth: 1 },
+      { key: "d2-first", depth: 2 },
+      { key: "d3", depth: 3 },
+      { key: "d4-first", depth: 4 },
+      { key: "d5", depth: 5 },
+      { key: "d4-second", depth: 4 },
+      { key: "d2-second", depth: 2 },
+    ]);
+  });
+
+  test("breaks self-cycles, 2-node cycles, root-attached cycles, and shared children without dropping or duplicating nodes", () => {
+    const self = { key: "self" };
+    const a = { key: "a" };
+    const b = { key: "b" };
+    const root = { key: "root" };
+    const c1 = { key: "c1" };
+    const c2 = { key: "c2" };
+    const p1 = { key: "p1" };
+    const p2 = { key: "p2" };
+    const shared = { key: "shared" };
+    const ordered = [self, a, b, root, c1, c2, p1, p2, shared];
+
+    const childrenByParentKey = new Map([
+      ["self", [self]],
+      ["a", [b]],
+      ["b", [a]],
+      ["root", [c1]],
+      ["c1", [c2]],
+      ["c2", [c1]],
+      ["p1", [shared]],
+      ["p2", [shared]],
+    ]);
+
+    const forest = buildVisibleWorkspaceForest(ordered, childrenByParentKey);
+    const flat = flattenForest(forest);
+
+    assert.deepEqual(
+      flat.map((entry) => entry.key).sort(),
+      ordered.map((n) => n.key).sort(),
+      "every visible workspace must be rendered even when parent links form cycles or DAG diamonds",
+    );
+    assert.equal(flat.length, ordered.length, "no workspace may be rendered more than once");
+    assert.deepEqual(
+      forest.roots.map((n) => n.key),
+      ["self", "root", "p1", "p2", "a"],
+    );
+    assert.equal(forest.childrenByParent.has("self"), false);
+    assert.deepEqual(
+      forest.childrenByParent.get("a")?.map((n) => n.key),
+      ["b"],
+    );
+    assert.equal(forest.childrenByParent.has("b"), false);
+    assert.deepEqual(
+      forest.childrenByParent.get("root")?.map((n) => n.key),
+      ["c1"],
+    );
+    assert.deepEqual(
+      forest.childrenByParent.get("c1")?.map((n) => n.key),
+      ["c2"],
+    );
+    assert.equal(forest.childrenByParent.has("c2"), false);
+    assert.deepEqual(
+      forest.childrenByParent.get("p1")?.map((n) => n.key),
+      ["shared"],
+    );
+    assert.equal(forest.childrenByParent.has("p2"), false);
   });
 });
 
@@ -530,17 +854,32 @@ describe("typography, density, colors, and relative activity time", () => {
     assert.equal(withHexAlpha("rgb(0, 0, 0)", "26"), "rgb(0, 0, 0)");
   });
 
-  test("formats relative timestamps across all units and handles invalid or future-skewed inputs", () => {
+  test("formats relative timestamps across all units and handles invalid, non-finite, or boundary inputs", () => {
     const now = Date.parse("2026-12-27T12:00:00Z");
+    const dayMs = 24 * 60 * 60_000;
     assert.equal(getRelativeTimeParts(null, now), null);
     assert.equal(getRelativeTimeParts(undefined, now), null);
     assert.equal(getRelativeTimeParts("not-a-date", now), null);
+    assert.equal(getRelativeTimeParts("2026-12-27T11:00:00Z", Number.NaN), null);
+    assert.equal(getRelativeTimeParts("2026-12-27T11:00:00Z", Number.POSITIVE_INFINITY), null);
+    assert.equal(getRelativeTimeParts("2026-12-27T11:00:00Z", Number.NEGATIVE_INFINITY), null);
     assert.deepEqual(getRelativeTimeParts("2026-12-27T12:05:00Z", now), { unit: "now", count: 0 });
     assert.deepEqual(getRelativeTimeParts("2026-12-27T11:59:30Z", now), { unit: "now", count: 0 });
     assert.deepEqual(getRelativeTimeParts("2026-12-27T11:45:00Z", now), { unit: "minutes", count: 15 });
     assert.deepEqual(getRelativeTimeParts("2026-12-27T09:00:00Z", now), { unit: "hours", count: 3 });
     assert.deepEqual(getRelativeTimeParts("2026-12-23T12:00:00Z", now), { unit: "days", count: 4 });
     assert.deepEqual(getRelativeTimeParts("2026-10-20T12:00:00Z", now), { unit: "months", count: 2 });
+    // 360-364 days cap at 11 months so there is no "12mo" jump before 365 days ("1y").
+    for (const days of [360, 362, 364]) {
+      assert.deepEqual(
+        getRelativeTimeParts(new Date(now - days * dayMs).toISOString(), now),
+        { unit: "months", count: 11 },
+      );
+    }
+    assert.deepEqual(
+      getRelativeTimeParts(new Date(now - 365 * dayMs).toISOString(), now),
+      { unit: "years", count: 1 },
+    );
     assert.deepEqual(getRelativeTimeParts("2024-12-20T12:00:00Z", now), { unit: "years", count: 2 });
   });
 });

@@ -16,6 +16,12 @@ import {
 
 export type TabActivityTone = "danger" | "warning" | "running" | null;
 
+const ACTIVITY_DOT_COLOR_KEY = {
+  danger: "statusDanger",
+  warning: "statusWarning",
+  running: "accent",
+} as const;
+
 const staticStyles = StyleSheet.create({
   wrapper: {
     flexDirection: "row",
@@ -35,12 +41,14 @@ const staticStyles = StyleSheet.create({
   pill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 4,
     paddingHorizontal: 10,
     borderRadius: 8,
     borderWidth: 1,
   },
-  pillCompactMode: { gap: 4, paddingHorizontal: 7 },
+  pillCompactMode: { gap: 3, paddingHorizontal: 7 },
+  pillMain: { flexDirection: "row", alignItems: "center", gap: 6, height: "100%" },
+  pillMainCompact: { gap: 4 },
   colorBar: { width: 3, height: 12, borderRadius: 1.5 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   labelActive: { fontWeight: "600" },
@@ -95,6 +103,7 @@ const TabPill = memo(function TabPill({
     compactTabs || !isCustom ? (typeof count === "number" ? `${label} (${count})` : label) : null;
 
   useEffect(() => {
+    if (Platform.OS !== "web") return;
     const cleanups = [
       attachWebTabDropTarget(pillRef.current, {
         tabId: id,
@@ -120,25 +129,15 @@ const TabPill = memo(function TabPill({
         ),
       );
       if (hasManage) {
-        cleanups.push(
-          attachWebContextMenu(pillRef.current, () => callbacksRef.current.onManage?.(id)),
-        );
+        cleanups.push(attachWebContextMenu(pillRef.current, () => callbacksRef.current.onManage?.(id)));
       }
     }
     return combineCleanups(...cleanups);
   }, [hasManage, id, isCustom]);
 
-  useEffect(() => attachWebTooltip(pillRef.current, tooltipText), [tooltipText]);
+  useEffect(() => (Platform.OS === "web" ? attachWebTooltip(pillRef.current, tooltipText) : undefined), [tooltipText]);
 
-  const dotColor =
-    activityTone === "danger"
-      ? theme.colors.statusDanger
-      : activityTone === "warning"
-        ? theme.colors.statusWarning
-        : activityTone === "running"
-          ? theme.colors.accent
-          : null;
-
+  const dotColor = activityTone ? theme.colors[ACTIVITY_DOT_COLOR_KEY[activityTone]] : null;
   const accentHex = resolveTabColorHex(color);
   const effectiveIcon = icon ?? (!isCustom && compactTabs ? "Inbox" : undefined);
   const showLabel = !compactTabs || (!emoji && !effectiveIcon);
@@ -158,7 +157,7 @@ const TabPill = memo(function TabPill({
         : theme.colors.surface2
       : "transparent";
 
-  const renderEdgeBar = () => (
+  const edgeBar = (
     <View
       style={[
         staticStyles.edgeBar,
@@ -168,73 +167,71 @@ const TabPill = memo(function TabPill({
   );
 
   return (
-    <View
-      ref={pillRef}
-      style={[staticStyles.pillWrapper, isDragging ? staticStyles.pillDragging : null]}
-    >
-      {tabReorderEdge === "before" ? renderEdgeBar() : null}
-      <Pressable
-        accessibilityRole="tab"
-        accessibilityState={{ selected: active }}
-        accessibilityLabel={
-          typeof count === "number"
-            ? t("sidebar.tabLabelWithCount", { name: label, count })
-            : t("sidebar.tabLabel", { name: label })
-        }
-        onPress={() => {
-          if (!isWebDragActiveOrRecent()) onSelect(id);
-        }}
-        onLongPress={Platform.OS !== "web" && isCustom && onManage ? () => onManage(id) : undefined}
+    <View ref={pillRef} style={[staticStyles.pillWrapper, isDragging ? staticStyles.pillDragging : null]}>
+      {tabReorderEdge === "before" ? edgeBar : null}
+      <View
         style={[
           staticStyles.pill,
           compactTabs ? staticStyles.pillCompactMode : null,
           { height: metrics.tabHeight, borderColor, backgroundColor },
         ]}
       >
-        {dotColor ? <View style={[staticStyles.dot, { backgroundColor: dotColor }]} /> : null}
-        {emoji ? (
-          <Text style={text.tab}>{emoji}</Text>
-        ) : effectiveIcon ? (
-          <Icon
-            name={effectiveIcon}
-            size={metrics.smallIconSize + 1}
-            color={
-              accentHex ??
-              (active || isProjectOver ? theme.colors.foreground : theme.colors.foregroundMuted)
-            }
-          />
-        ) : accentHex ? (
-          <View style={[staticStyles.colorBar, { backgroundColor: accentHex }]} />
-        ) : null}
-        {showLabel ? (
-          <Text
-            numberOfLines={1}
-            style={[
-              active ? staticStyles.labelActive : staticStyles.labelInactive,
-              compactTabs ? staticStyles.labelCompactFallback : null,
-              active || isProjectOver ? text.tab : text.tabMuted,
-            ]}
-          >
-            {label}
-          </Text>
-        ) : null}
-        {typeof count === "number" && count > 0 ? <Text style={text.smMuted}>{count}</Text> : null}
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: active }}
+          accessibilityLabel={
+            typeof count === "number"
+              ? t("sidebar.tabLabelWithCount", { name: label, count })
+              : t("sidebar.tabLabel", { name: label })
+          }
+          onPress={() => {
+            if (!isWebDragActiveOrRecent()) onSelect(id);
+          }}
+          onLongPress={Platform.OS !== "web" && isCustom && onManage ? () => onManage(id) : undefined}
+          style={[staticStyles.pillMain, compactTabs ? staticStyles.pillMainCompact : null]}
+        >
+          {dotColor ? <View style={[staticStyles.dot, { backgroundColor: dotColor }]} /> : null}
+          {emoji ? (
+            <Text style={text.tab}>{emoji}</Text>
+          ) : effectiveIcon ? (
+            <Icon
+              name={effectiveIcon}
+              size={metrics.smallIconSize + 1}
+              color={
+                accentHex ??
+                (active || isProjectOver ? theme.colors.foreground : theme.colors.foregroundMuted)
+              }
+            />
+          ) : accentHex ? (
+            <View style={[staticStyles.colorBar, { backgroundColor: accentHex }]} />
+          ) : null}
+          {showLabel ? (
+            <Text
+              numberOfLines={1}
+              style={[
+                active ? staticStyles.labelActive : staticStyles.labelInactive,
+                compactTabs ? staticStyles.labelCompactFallback : null,
+                active || isProjectOver ? text.tab : text.tabMuted,
+              ]}
+            >
+              {label}
+            </Text>
+          ) : null}
+          {typeof count === "number" && count > 0 ? <Text style={text.smMuted}>{count}</Text> : null}
+        </Pressable>
         {active && isCustom && onManage ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.manageTabA11y", { name: label })}
             hitSlop={6}
-            onPress={(event) => {
-              event.stopPropagation?.();
-              onManage(id);
-            }}
+            onPress={() => onManage(id)}
             style={staticStyles.manageButton}
           >
             <Icon name="Ellipsis" size={metrics.smallIconSize} color={theme.colors.foregroundMuted} />
           </Pressable>
         ) : null}
-      </Pressable>
-      {tabReorderEdge === "after" ? renderEdgeBar() : null}
+      </View>
+      {tabReorderEdge === "after" ? edgeBar : null}
     </View>
   );
 });
@@ -270,7 +267,7 @@ export const TabBar = memo(function TabBar({
   const addWrapRef = useRef<View>(null);
   const addTabLabel = t("sidebar.addTabA11y");
 
-  useEffect(() => attachWebTooltip(addWrapRef.current, addTabLabel), [addTabLabel]);
+  useEffect(() => (Platform.OS === "web" ? attachWebTooltip(addWrapRef.current, addTabLabel) : undefined), [addTabLabel]);
 
   return (
     <View style={[staticStyles.wrapper, { borderBottomColor: theme.colors.border }]}>

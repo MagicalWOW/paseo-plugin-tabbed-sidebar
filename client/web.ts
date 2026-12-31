@@ -49,6 +49,17 @@ const NOOP = () => {};
 
 let activeDrag: ActiveDragPayload | null = null;
 let lastDragEndAt = 0;
+const dragEndListeners = new Set<() => void>();
+
+function notifyDragEnded(): void {
+  for (const listener of dragEndListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore cleanup errors from detached targets.
+    }
+  }
+}
 
 export function combineCleanups(...cleanups: readonly (() => void)[]): () => void {
   return () => {
@@ -56,11 +67,7 @@ export function combineCleanups(...cleanups: readonly (() => void)[]): () => voi
   };
 }
 
-function listen<E>(
-  el: WebDomElement,
-  type: string,
-  handler: (event: E) => void,
-): () => void {
+function listen<E>(el: WebDomElement, type: string, handler: (event: E) => void): () => void {
   const fn = handler as (event: never) => void;
   el.addEventListener(type, fn);
   return () => el.removeEventListener(type, fn);
@@ -79,11 +86,7 @@ function asWebElement(node: unknown, requireRect = false): WebDomElement | null 
   return requireRect && typeof el.getBoundingClientRect !== "function" ? null : (el as WebDomElement);
 }
 
-function computeDropEdge(
-  el: WebDomElement,
-  event: WebDragEvent,
-  axis: "vertical" | "horizontal",
-): DropEdge {
+function computeDropEdge(el: WebDomElement, event: WebDragEvent, axis: "vertical" | "horizontal"): DropEdge {
   const rect = el.getBoundingClientRect();
   return axis === "horizontal"
     ? event.clientX < rect.left + rect.width / 2 ? "before" : "after"
@@ -95,16 +98,9 @@ function readDragPayload(event: WebDragEvent): ActiveDragPayload | null {
   try {
     const raw = event.dataTransfer?.getData(MIME_TYPE);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ActiveDragPayload>;
-    if (
-      (parsed.kind === "project" || parsed.kind === "tab" || parsed.kind === "workspace") &&
-      typeof parsed.key === "string"
-    ) {
-      return {
-        kind: parsed.kind,
-        key: parsed.key,
-        ...(typeof parsed.scopeKey === "string" ? { scopeKey: parsed.scopeKey } : {}),
-      };
+    const p = JSON.parse(raw) as Partial<ActiveDragPayload>;
+    if ((p.kind === "project" || p.kind === "tab" || p.kind === "workspace") && typeof p.key === "string") {
+      return typeof p.scopeKey === "string" ? { kind: p.kind, key: p.key, scopeKey: p.scopeKey } : { kind: p.kind, key: p.key };
     }
   } catch {
     return null;
@@ -123,6 +119,7 @@ function finishDrop(event: WebDragEvent): void {
   event.stopPropagation();
   activeDrag = null;
   lastDragEndAt = Date.now();
+  notifyDragEnded();
 }
 
 export function isWebDragActiveOrRecent(): boolean {
@@ -171,6 +168,16 @@ export function attachWebDraggable(
   let dragging = false;
   element.draggable = true;
 
+  const endDrag = (alwaysNotifyEnd: boolean) => {
+    const wasDragging = dragging;
+    dragging = false;
+    const ownedActive = matchesPayload(activeDrag, payload);
+    if (ownedActive) activeDrag = null;
+    if (alwaysNotifyEnd || wasDragging) lastDragEndAt = Date.now();
+    if (alwaysNotifyEnd || ownedActive) notifyDragEnded();
+    if (alwaysNotifyEnd || wasDragging) callbacks.onDragEnd?.();
+  };
+
   const offStart = listen<WebDragEvent>(element, "dragstart", (event) => {
     event.stopPropagation();
     dragging = true;
@@ -187,24 +194,13 @@ export function attachWebDraggable(
     callbacks.onDragStart?.(payload);
   });
 
-  const offEnd = listen<WebDragEvent>(element, "dragend", () => {
-    dragging = false;
-    if (matchesPayload(activeDrag, payload)) activeDrag = null;
-    lastDragEndAt = Date.now();
-    callbacks.onDragEnd?.();
-  });
+  const offEnd = listen<WebDragEvent>(element, "dragend", () => endDrag(true));
 
   return () => {
     offStart();
     offEnd();
     element.draggable = false;
-    if (dragging || matchesPayload(activeDrag, payload)) {
-      const wasDragging = dragging;
-      dragging = false;
-      if (matchesPayload(activeDrag, payload)) activeDrag = null;
-      lastDragEndAt = 0;
-      if (wasDragging) callbacks.onDragEnd?.();
-    }
+    endDrag(false);
   };
 }
 
@@ -219,23 +215,21 @@ function attachWebDropListeners(
   const element = asWebElement(node, true);
   if (!element) return NOOP;
 
-  const offOver = listen<WebDragEvent>(element, "dragover", (e) =>
-    handlers.onDragOver(element, e, readDragPayload(e)),
-  );
+  const offOver = listen<WebDragEvent>(element, "dragover", (e) => handlers.onDragOver(element, e, readDragPayload(e)));
   const offLeave = listen<WebDragEvent>(element, "dragleave", (e) => {
     const r = element.getBoundingClientRect();
     if (e.clientX <= r.left || e.clientX >= r.left + r.width || e.clientY <= r.top || e.clientY >= r.top + r.height) {
       handlers.onLeave();
     }
   });
-  const offDrop = listen<WebDragEvent>(element, "drop", (e) =>
-    handlers.onDrop(element, e, readDragPayload(e)),
-  );
+  const offDrop = listen<WebDragEvent>(element, "drop", (e) => handlers.onDrop(element, e, readDragPayload(e)));
+  dragEndListeners.add(handlers.onLeave);
 
   return () => {
     offOver();
     offLeave();
     offDrop();
+    dragEndListeners.delete(handlers.onLeave);
     handlers.onLeave();
   };
 }
@@ -265,20 +259,12 @@ export function attachWebReorderDropTarget(
   },
 ): () => void {
   const edge = trackedSetter<DropEdge | null>(null, options.onEdgeChange);
-  const matches = (payload: ActiveDragPayload | null): payload is ActiveDragPayload =>
-    Boolean(
-      payload &&
-        payload.kind === options.acceptKind &&
-        payload.key !== options.selfKey &&
-        (!options.scopeKey || payload.scopeKey === options.scopeKey),
-    );
+  const matches = (p: ActiveDragPayload | null): p is ActiveDragPayload =>
+    Boolean(p && p.kind === options.acceptKind && p.key !== options.selfKey && (!options.scopeKey || p.scopeKey === options.scopeKey));
 
   return attachWebDropListeners(node, {
     onDragOver: (el, event, payload) => {
-      if (!matches(payload)) {
-        edge.set(null);
-        return;
-      }
+      if (!matches(payload)) return edge.set(null);
       acceptDrag(event);
       edge.set(computeDropEdge(el, event, options.axis));
     },
@@ -306,8 +292,11 @@ export function attachWebTabDropTarget(
 ): () => void {
   const projectHover = trackedSetter<boolean>(false, options.onProjectHoverChange);
   const tabEdge = trackedSetter<DropEdge | null>(null, options.onTabReorderEdgeChange);
-  const canAcceptTab = (payload: ActiveDragPayload) =>
-    payload.kind === "tab" && options.isCustom && payload.key !== options.tabId;
+  const canAcceptTab = (p: ActiveDragPayload) => p.kind === "tab" && options.isCustom && p.key !== options.tabId;
+  const reset = () => {
+    projectHover.set(false);
+    tabEdge.set(null);
+  };
 
   return attachWebDropListeners(node, {
     onDragOver: (el, event, payload) => {
@@ -322,14 +311,10 @@ export function attachWebTabDropTarget(
         tabEdge.set(computeDropEdge(el, event, "horizontal"));
       }
     },
-    onLeave: () => {
-      projectHover.set(false);
-      tabEdge.set(null);
-    },
+    onLeave: reset,
     onDrop: (el, event, payload) => {
       const resolved = tabEdge.get() ?? computeDropEdge(el, event, "horizontal");
-      projectHover.set(false);
-      tabEdge.set(null);
+      reset();
       if (!payload) return;
       if (payload.kind === "project") {
         finishDrop(event);
@@ -348,7 +333,6 @@ export function attachWebContextMenu(
 ): () => void {
   const element = asWebElement(node);
   if (!element) return NOOP;
-
   return listen<{ clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }>(
     element,
     "contextmenu",
@@ -361,13 +345,9 @@ export function attachWebContextMenu(
   );
 }
 
-export function attachWebHover(
-  node: unknown,
-  onHoverChange: (hovered: boolean) => void,
-): () => void {
+export function attachWebHover(node: unknown, onHoverChange: (hovered: boolean) => void): () => void {
   const element = asWebElement(node);
   if (!element) return NOOP;
-
   const offEnter = listen(element, "mouseenter", () => onHoverChange(true));
   const offLeave = listen(element, "mouseleave", () => onHoverChange(false));
   return () => {
@@ -375,6 +355,17 @@ export function attachWebHover(
     offLeave();
     onHoverChange(false);
   };
+}
+
+export function attachWebEscapeKey(onEscape: () => void): () => void {
+  const target = asWebElement(globalThis);
+  if (!target) return NOOP;
+  return listen<{ key?: string; preventDefault(): void; stopPropagation(): void }>(target, "keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onEscape();
+  });
 }
 
 export function attachWebTooltip(node: unknown, tooltip: string | null | undefined): () => void {

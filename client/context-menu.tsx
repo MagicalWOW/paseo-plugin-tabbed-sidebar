@@ -2,6 +2,7 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   type LayoutChangeEvent,
   Modal as RNModal,
   Platform,
@@ -18,16 +19,16 @@ import {
 } from "./context-menu-position";
 import type { MenuEntry } from "./sidebar-menu-models";
 import { isPressableActive, useSidebarContext } from "./sidebar-ui";
-import { attachWebContextMenu, combineCleanups } from "./web";
+import { attachWebContextMenu, attachWebEscapeKey, combineCleanups } from "./web";
 
 export { type AnchorRect, type MenuAnchor };
 
-const SHEET_BOTTOM_INSET = Platform.OS === "ios" ? 34 : 24;
+const SHEET_BOTTOM_INSET = Platform.OS === "ios" ? 34 : 40;
 
 const staticStyles = StyleSheet.create({
   sheetBackdrop: { backgroundColor: "rgba(0, 0, 0, 0.35)" },
+  sheetAvoidContainer: { flex: 1, justifyContent: "flex-end", paddingHorizontal: 8, paddingBottom: SHEET_BOTTOM_INSET },
   surfaceBase: {
-    position: "absolute",
     borderWidth: 1,
     overflow: "hidden",
     paddingVertical: 4,
@@ -37,8 +38,8 @@ const staticStyles = StyleSheet.create({
     shadowOpacity: 1,
     elevation: 8,
   },
-  sheetSurface: { left: 8, right: 8, bottom: SHEET_BOTTOM_INSET, borderRadius: 14, paddingBottom: 8 },
-  popoverSurface: { borderRadius: 10 },
+  sheetSurface: { borderRadius: 14, paddingBottom: 8 },
+  popoverSurface: { position: "absolute", borderRadius: 10 },
   popoverHidden: { left: -9999, top: -9999, opacity: 0 },
   menuScroll: { flexGrow: 0 },
   itemRow: {
@@ -90,32 +91,50 @@ export function ContextMenu({
   onCloseRef.current = onClose;
 
   const isSheet = Platform.OS !== "web" && compact;
-  const anchorKey = `${anchor.rect.x}:${anchor.rect.y}:${anchor.rect.width}:${anchor.rect.height}:${anchor.align}:${anchor.offset}`;
-
-  useEffect(() => setContentSize(null), [anchorKey]);
 
   useEffect(() => {
-    if (isSheet) return;
+    if (Platform.OS !== "web" || isSheet) return;
     return combineCleanups(
       attachWebContextMenu(backdropRef.current, () => onCloseRef.current()),
       attachWebContextMenu(surfaceRef.current, () => {}),
+      attachWebEscapeKey(() => onCloseRef.current()),
     );
   }, [isSheet]);
 
   const position = useMemo(
-    () =>
-      !contentSize || isSheet
-        ? null
-        : computeContextMenuPosition({ anchor, contentSize, windowSize }),
+    () => (!contentSize || isSheet ? null : computeContextMenuPosition({ anchor, contentSize, windowSize })),
     [anchor, contentSize, isSheet, windowSize],
   );
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width: nextW, height: nextH } = event.nativeEvent.layout;
-    setContentSize((cur) =>
-      cur && cur.width === nextW && cur.height === nextH ? cur : { width: nextW, height: nextH },
-    );
+    setContentSize((cur) => (cur && cur.width === nextW && cur.height === nextH ? cur : { width: nextW, height: nextH }));
   };
+
+  const surface = (
+    <View
+      ref={surfaceRef}
+      onLayout={isSheet ? undefined : handleLayout}
+      style={[
+        staticStyles.surfaceBase,
+        isSheet ? staticStyles.sheetSurface : staticStyles.popoverSurface,
+        { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
+        isSheet
+          ? { maxHeight: Math.max(160, windowSize.height * 0.72 - SHEET_BOTTOM_INSET) }
+          : [
+              {
+                width: Math.min(width, Math.max(120, windowSize.width - 16)),
+                maxHeight: Math.max(120, windowSize.height - 16),
+              },
+              position ? { left: position.left, top: position.top, opacity: 1 } : staticStyles.popoverHidden,
+            ],
+      ]}
+    >
+      <ScrollView bounces={false} keyboardShouldPersistTaps="handled" style={staticStyles.menuScroll}>
+        {children}
+      </ScrollView>
+    </View>
+  );
 
   return (
     <RNModal
@@ -123,12 +142,10 @@ export function ContextMenu({
       transparent
       animationType="none"
       statusBarTranslucent={Platform.OS === "android"}
+      supportedOrientations={["portrait", "landscape"]}
       onRequestClose={onClose}
     >
-      <View
-        ref={backdropRef}
-        style={[StyleSheet.absoluteFill, isSheet ? staticStyles.sheetBackdrop : null]}
-      >
+      <View ref={backdropRef} style={[StyleSheet.absoluteFill, isSheet ? staticStyles.sheetBackdrop : null]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("sidebar.closeMenuA11y")}
@@ -137,32 +154,19 @@ export function ContextMenu({
         />
       </View>
 
-      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-        <View
-          ref={surfaceRef}
-          onLayout={isSheet ? undefined : handleLayout}
-          style={[
-            staticStyles.surfaceBase,
-            isSheet ? staticStyles.sheetSurface : staticStyles.popoverSurface,
-            { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
-            isSheet
-              ? { maxHeight: Math.max(160, windowSize.height * 0.72 - SHEET_BOTTOM_INSET) }
-              : [
-                  {
-                    width: Math.min(width, Math.max(120, windowSize.width - 16)),
-                    maxHeight: Math.max(120, windowSize.height - 16),
-                  },
-                  position
-                    ? { left: position.left, top: position.top, opacity: 1 }
-                    : staticStyles.popoverHidden,
-                ],
-          ]}
+      {isSheet ? (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          pointerEvents="box-none"
+          style={staticStyles.sheetAvoidContainer}
         >
-          <ScrollView bounces={false} style={staticStyles.menuScroll}>
-            {children}
-          </ScrollView>
+          {surface}
+        </KeyboardAvoidingView>
+      ) : (
+        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+          {surface}
         </View>
-      </View>
+      )}
     </RNModal>
   );
 }

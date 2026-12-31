@@ -20,13 +20,16 @@ export function getRelativeTimeParts(
   isoTimestamp: string | null | undefined,
   nowMs: number,
 ): RelativeTimeParts | null {
-  if (!isoTimestamp) return null;
+  if (!isoTimestamp || !Number.isFinite(nowMs)) return null;
   const parsedMs = Date.parse(isoTimestamp);
   if (!Number.isFinite(parsedMs)) return null;
 
   const diffMs = Math.max(0, nowMs - parsedMs);
   for (const [unitMs, unit] of UNITS) {
-    if (diffMs >= unitMs) return { unit, count: Math.floor(diffMs / unitMs) };
+    if (diffMs >= unitMs) {
+      const count = Math.floor(diffMs / unitMs);
+      return { unit, count: unit === "months" ? Math.min(11, count) : count };
+    }
   }
   return { unit: "now", count: 0 };
 }

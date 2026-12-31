@@ -2,7 +2,6 @@ import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plug
 import {
   type PluginSidebarViewProps,
   type ProjectRef,
-  type SettingsState,
   useHosts,
   useProjects,
   useSettings,
@@ -14,7 +13,6 @@ import {
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import type { ZodType, output as ZodOutput } from "zod";
 import {
   addWorkspaceTab,
   assignProjectToTab,
@@ -70,6 +68,7 @@ import {
   shallowEqualRecord,
   SidebarContext,
   type SidebarContextValue,
+  useSerializedSettingsSave,
   type WorkspaceReorderContext,
 } from "./sidebar-ui";
 import { type TabActivityTone, TabBar } from "./tab-bar";
@@ -85,7 +84,7 @@ const EMPTY_WORKSPACE_REFS: readonly WorkspaceRef[] = [];
 const EMPTY_CHILDREN_MAP: ReadonlyMap<string, readonly WorkspaceRef[]> = new Map();
 
 const ACTIVITY_TONE_BY_INDICATOR: Partial<Record<WorkspaceIndicator, Exclude<TabActivityTone, null>>> =
-  { failed: "danger", needs_input: "warning", running: "running" };
+  { failed: "danger", needs_input: "warning", running: "running", waiting: "running" };
 const ACTIVITY_PRIORITY: Record<Exclude<TabActivityTone, null>, number> = {
   running: 1,
   warning: 2,
@@ -155,139 +154,84 @@ function selectActiveWorkspaceSummary(workspace: PluginWorkspaceSnapshot) {
     key: workspace.ref.key,
     project: workspace.project,
     isPinned: Boolean(workspace.pinnedAt),
+    isBackground: Boolean(workspace.background),
+    isArchiving: Boolean(workspace.archivingAt),
     title: workspace.title,
     name: workspace.name,
   };
 }
 
-function useSerializedSettingsSave<Schema extends ZodType>(
-  state: SettingsState<Schema>,
-  onSaveFailed?: () => void,
-) {
-  type Value = ZodOutput<Schema>;
-  const ctx = useRef({
-    state,
-    onFail: onSaveFailed,
-    queue: [] as { updater: (current: Value) => Value | null; resolve: (ok: boolean) => void }[],
-    inFlight: false,
-    awaitingRev: null as string | null,
-    timer: null as ReturnType<typeof setTimeout> | null,
-    mounted: true,
-  });
-  ctx.current.state = state;
-  ctx.current.onFail = onSaveFailed;
+function mergePreservingHidden(
+  visibleOrder: readonly string[],
+  savedOrder: readonly string[] | undefined,
+): string[] {
+  if (!savedOrder?.length) return [...visibleOrder];
+  const visibleSet = new Set(visibleOrder);
+  const hiddenKeys = savedOrder.filter((key) => !visibleSet.has(key));
+  return hiddenKeys.length > 0 ? [...visibleOrder, ...hiddenKeys] : [...visibleOrder];
+}
 
-  const clearTimer = () => {
-    if (ctx.current.timer !== null) {
-      clearTimeout(ctx.current.timer);
-      ctx.current.timer = null;
+function reorderSavedKeys(
+  allVisibleKeys: readonly string[],
+  scopedKeys: readonly string[],
+  savedOrder: readonly string[] | undefined,
+  transform: (liveScoped: readonly string[]) => string[] | null,
+): string[] | null {
+  const liveScoped = savedOrder?.length
+    ? sortByCustomOrder(scopedKeys, (k) => k, savedOrder)
+    : scopedKeys;
+  const reordered = transform(liveScoped);
+  if (!reordered) return null;
+  if (scopedKeys.length === allVisibleKeys.length) return mergePreservingHidden(reordered, savedOrder);
+  const liveAll = savedOrder?.length
+    ? sortByCustomOrder(allVisibleKeys, (k) => k, savedOrder)
+    : allVisibleKeys;
+  return mergePreservingHidden(
+    applyScopedProjectOrder({
+      allTabProjectKeys: liveAll,
+      scopedGroupKeys: liveScoped,
+      reorderedGroupKeys: reordered,
+    }),
+    savedOrder,
+  );
+}
+
+function useHostSaveErrorToast(
+  saveError: string | null,
+  fallbackMessage: string,
+  showError: (msg: string) => void,
+) {
+  const ref = useRef({
+    error: saveError,
+    prev: null as string | null,
+    timer: null as ReturnType<typeof setTimeout> | null,
+  });
+  ref.current.error = saveError;
+
+  const cancel = () => {
+    if (ref.current.timer !== null) {
+      clearTimeout(ref.current.timer);
+      ref.current.timer = null;
     }
   };
 
-  const flush = useCallback(() => {
-    const c = ctx.current;
-    if (!c.mounted || c.inFlight || c.queue.length === 0) return;
-    if (c.state.status !== "ready") {
-      for (const item of c.queue.splice(0)) item.resolve(false);
-      return;
-    }
-    if (c.state.saving) return;
-
-    const scheduleWait = () => {
-      if (c.timer === null) {
-        c.timer = setTimeout(() => {
-          c.timer = null;
-          c.awaitingRev = null;
-          flush();
-        }, 250);
-      }
-    };
-
-    if (c.awaitingRev !== null && c.state.revision === c.awaitingRev) {
-      scheduleWait();
-      return;
-    }
-    c.awaitingRev = null;
-    clearTimer();
-
-    const batch = c.queue.splice(0);
-    let nextValues = c.state.values;
-    let changed = false;
-    try {
-      for (const entry of batch) {
-        const updated = entry.updater(nextValues);
-        if (updated !== null) {
-          nextValues = updated;
-          changed = true;
-        }
-      }
-    } catch {
-      for (const entry of batch) entry.resolve(false);
-      c.onFail?.();
-      if (c.queue.length > 0) void Promise.resolve().then(flush);
-      return;
-    }
-
-    if (!changed) {
-      for (const entry of batch) entry.resolve(true);
-      if (c.queue.length > 0) void Promise.resolve().then(flush);
-      return;
-    }
-
-    const revUsed = c.state.revision;
-    c.inFlight = true;
-    void c.state
-      .save(nextValues, revUsed)
-      .then((ok) => ok, () => false)
-      .then((ok) => {
-        c.inFlight = false;
-        for (const entry of batch) entry.resolve(ok);
-        if (!c.mounted) return;
-        if (!ok || (c.state.status === "ready" && c.state.revision !== revUsed)) {
-          c.awaitingRev = null;
-          clearTimer();
-          if (!ok) c.onFail?.();
-          if (c.queue.length > 0) void Promise.resolve().then(flush);
-        } else {
-          c.awaitingRev = revUsed;
-          if (c.queue.length > 0) scheduleWait();
-        }
-      });
-  }, []);
-
-  const readyRevision = state.status === "ready" ? state.revision : null;
   useEffect(() => {
-    const c = ctx.current;
-    if (
-      state.status === "ready" &&
-      !state.saving &&
-      (c.awaitingRev === null || state.revision !== c.awaitingRev)
-    ) {
-      c.awaitingRev = null;
-      clearTimer();
-      flush();
+    if (ref.current.timer !== null && saveError && saveError !== ref.current.prev) {
+      cancel();
+      showError(saveError);
     }
-  }, [flush, readyRevision, state.saving, state.status]);
+  }, [saveError, showError]);
 
-  useEffect(() => {
-    ctx.current.mounted = true;
-    return () => {
-      ctx.current.mounted = false;
-      clearTimer();
-      for (const item of ctx.current.queue.splice(0)) item.resolve(false);
-    };
-  }, []);
+  useEffect(() => cancel, []);
 
-  return useCallback(
-    (updater: (current: Value) => Value | null): Promise<boolean> => {
-      if (ctx.current.state.status !== "ready") return Promise.resolve(false);
-      return new Promise<boolean>((resolve) => {
-        ctx.current.queue.push({ updater, resolve });
-        flush();
-      });
-    },
-    [flush],
-  );
+  return useCallback(() => {
+    cancel();
+    ref.current.prev = ref.current.error;
+    ref.current.timer = setTimeout(() => {
+      ref.current.timer = null;
+      showError(ref.current.error ?? fallbackMessage);
+    }, 80);
+  }, [fallbackMessage, showError]);
 }
 
 export function TabbedSidebarView({ theme, layout, navigation, active }: PluginSidebarViewProps) {
@@ -323,48 +267,21 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
   const [activeModal, setActiveModal] = useState<ActiveModal | null>(null);
   const [renamingWorkspaceKey, setRenamingWorkspaceKey] = useState<string | null>(null);
 
-  const saveErrRef = useRef({
-    error: hostSettings.saveError,
-    timer: null as ReturnType<typeof setTimeout> | null,
-    awaiting: false,
-  });
-  saveErrRef.current.error = hostSettings.saveError;
+  const handleHostSaveFailed = useHostSaveErrorToast(
+    hostSettings.saveError,
+    t("sidebar.saveTabSettingsError"),
+    toast.error,
+  );
 
-  const handleHostSaveFailed = useCallback(() => {
-    const s = saveErrRef.current;
-    if (s.timer !== null) {
-      clearTimeout(s.timer);
-      s.timer = null;
-    }
-    if (s.error) {
-      s.awaiting = false;
-      toast.error(s.error);
-      return;
-    }
-    s.awaiting = true;
-    s.timer = setTimeout(() => {
-      s.timer = null;
-      if (!s.awaiting) return;
-      s.awaiting = false;
-      toast.error(s.error ?? t("sidebar.saveTabSettingsError"));
-    }, 50);
-  }, [t, toast]);
-
+  const deviceResetAttemptedRef = useRef(false);
   useEffect(() => {
-    const s = saveErrRef.current;
-    if (s.awaiting && hostSettings.saveError) {
-      s.awaiting = false;
-      if (s.timer !== null) {
-        clearTimeout(s.timer);
-        s.timer = null;
-      }
-      toast.error(hostSettings.saveError);
+    if (deviceSettings.status === "invalid" && !deviceSettings.saving && !deviceResetAttemptedRef.current) {
+      deviceResetAttemptedRef.current = true;
+      void deviceSettings.reset();
+    } else if (deviceSettings.status === "ready") {
+      deviceResetAttemptedRef.current = false;
     }
-  }, [hostSettings.saveError, toast]);
-
-  useEffect(() => () => {
-    if (saveErrRef.current.timer !== null) clearTimeout(saveErrRef.current.timer);
-  }, []);
+  }, [deviceSettings]);
 
   const enqueueHostSave = useSerializedSettingsSave(hostSettings, handleHostSaveFailed);
   const enqueueDeviceSave = useSerializedSettingsSave(deviceSettings);
@@ -381,9 +298,8 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
       const tabId = resolveAssignedTabIdFromSet(projectRef.key, settings.assignments, validTabIds);
       (tabId === UNASSIGNED_TAB_ID ? unassigned : (byTab.get(tabId) ?? unassigned)).push(projectRef);
     }
-    const sortedByTab = new Map<string, ProjectRef[]>();
-    for (const [tabId, list] of byTab.entries()) {
-      sortedByTab.set(tabId, sortByCustomOrder(list, (ref) => ref.key, settings.projectOrderByTab[tabId]));
+    for (const [tabId, list] of byTab) {
+      byTab.set(tabId, sortByCustomOrder(list, (ref) => ref.key, settings.projectOrderByTab[tabId]));
     }
     return {
       unassignedProjects: sortByCustomOrder(
@@ -391,52 +307,60 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
         (ref) => ref.key,
         settings.projectOrderByTab[UNASSIGNED_TAB_ID],
       ),
-      projectsByTab: sortedByTab,
+      projectsByTab: byTab,
     };
   }, [projects, settings.assignments, settings.projectOrderByTab, settings.tabs, validTabIds]);
 
   const needsStandaloneProbe =
     unassignedProjects.length === 0 || (unassignedProjects.length === 1 && settings.showPinnedSection);
+  const isRunningDot = (ind: WorkspaceIndicator) =>
+    settings.showTabActivityDots && (ind === "running" || ind === "waiting");
 
-  // Combined cross-tab status + standalone probe query: skips sorting running/standalone workspaces.
+  // Single cross-tab status + globally-ordered attention + standalone probe query.
   const statusGroups = useWorkspaces({
     where: (item) => {
       if (item.archivingAt || (!settings.showBackgroundWorkspaces && item.background)) return false;
       return (
         Boolean(ATTENTION_PRIORITY[item.indicator]) ||
-        (settings.showTabActivityDots && item.indicator === "running") ||
+        isRunningDot(item.indicator) ||
         (needsStandaloneProbe && isStandaloneWorkspace(item, knownProjectKeys))
       );
     },
     orderBy: (a, b) => {
       const aPri = ATTENTION_PRIORITY[a.indicator] ?? 0;
       const bPri = ATTENTION_PRIORITY[b.indicator] ?? 0;
-      if (aPri === 0 && bPri === 0) return 0;
-      return compareAttentionWorkspaces(a, b);
+      return aPri === 0 && bPri === 0 ? 0 : compareAttentionWorkspaces(a, b);
     },
     groupBy: (item) => {
       const isAttention = Boolean(ATTENTION_PRIORITY[item.indicator]);
-      const isRunning = settings.showTabActivityDots && item.indicator === "running";
       const isStandalone = needsStandaloneProbe && isStandaloneWorkspace(item, knownProjectKeys);
-      let statusKey: string | null = null;
-      if (isAttention || isRunning) {
-        const location = resolveWorkspaceLocation(item, knownProjectKeys, settings.assignments, validTabIds);
-        statusKey = isRunning && !isAttention
-          ? `R\0${location.tabId}`
-          : `${item.indicator}\0${location.tabId}\0${location.sectionKey}`;
+      if (isAttention) {
+        const loc = resolveWorkspaceLocation(item, knownProjectKeys, settings.assignments, validTabIds);
+        const key = `${item.indicator}\0${loc.tabId}\0${loc.sectionKey}`;
+        return isStandalone ? ["A", key, "S"] : ["A", key];
       }
-      if (statusKey && isStandalone) return [statusKey, "S"];
-      return statusKey ?? "S";
+      if (isRunningDot(item.indicator)) {
+        const loc = resolveWorkspaceLocation(item, knownProjectKeys, settings.assignments, validTabIds);
+        const key = `R\0${loc.tabId}`;
+        return isStandalone ? [key, "S"] : key;
+      }
+      return "S";
     },
   });
 
+  const prevTabActivityRef = useRef<Record<string, TabActivityTone>>({});
   const { hasStandaloneOutsideProjects, tabActivity, orderedAttentionTargets } = useMemo(() => {
     const activity: Record<string, TabActivityTone> = {};
-    const attention: { ref: WorkspaceRef; tabId: string; sectionKey: string }[] = [];
+    const attentionLocationByKey = new Map<string, { tabId: string; sectionKey: string }>();
+    let orderedAttentionRefs: readonly WorkspaceRef[] = EMPTY_WORKSPACE_REFS;
     let hasStandalone = false;
 
     for (const group of statusGroups) {
       if (group.items.length === 0) continue;
+      if (group.key === "A") {
+        orderedAttentionRefs = group.items;
+        continue;
+      }
       if (group.key === "S") {
         hasStandalone = true;
         continue;
@@ -457,13 +381,23 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
         }
       }
       if (ATTENTION_PRIORITY[ind] && tabId && sectionKey) {
-        for (const ref of group.items) attention.push({ ref, tabId, sectionKey });
+        for (const ref of group.items) attentionLocationByKey.set(ref.key, { tabId, sectionKey });
       }
     }
 
+    const attention: { ref: WorkspaceRef; tabId: string; sectionKey: string }[] = [];
+    for (const ref of orderedAttentionRefs) {
+      const loc = attentionLocationByKey.get(ref.key);
+      if (loc) attention.push({ ref, tabId: loc.tabId, sectionKey: loc.sectionKey });
+    }
+
+    const stableActivity = shallowEqualRecord(prevTabActivityRef.current, activity)
+      ? prevTabActivityRef.current
+      : (prevTabActivityRef.current = activity);
+
     return {
       hasStandaloneOutsideProjects: hasStandalone,
-      tabActivity: activity,
+      tabActivity: stableActivity,
       orderedAttentionTargets: attention,
     };
   }, [settings.showTabActivityDots, statusGroups]);
@@ -495,6 +429,11 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     [rawActiveProjects],
   );
 
+  const sectionKeyOf = (item: Pick<PluginWorkspaceSnapshot, "project">) =>
+    isUnassignedActive && isStandaloneWorkspace(item, knownProjectKeys)
+      ? NO_PROJECT_SECTION_KEY
+      : item.project.key;
+
   // Scoped active-tab query: skips inactive tabs and collapsed projects (except pinned items).
   const activeTabGroups = useWorkspaces({
     where: (item) => {
@@ -506,45 +445,49 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     },
     orderBy: (a, b) => {
       if (!(settings.showPinnedSection && (a.pinnedAt || b.pinnedAt))) {
-        const aKey = isUnassignedActive && isStandaloneWorkspace(a, knownProjectKeys)
-          ? NO_PROJECT_SECTION_KEY
-          : a.project.key;
-        const bKey = isUnassignedActive && isStandaloneWorkspace(b, knownProjectKeys)
-          ? NO_PROJECT_SECTION_KEY
-          : b.project.key;
+        const aKey = sectionKeyOf(a);
+        const bKey = sectionKeyOf(b);
         if (aKey !== bKey) return aKey < bKey ? -1 : 1;
       }
       return compareWorkspaces(a, b, settings.sortWorkspacesBy);
     },
     groupBy: (item) => {
       if (settings.showPinnedSection && item.pinnedAt) return "__pinned__";
-      const sectionKey =
-        isUnassignedActive && isStandaloneWorkspace(item, knownProjectKeys)
-          ? NO_PROJECT_SECTION_KEY
-          : item.project.key;
+      const sectionKey = sectionKeyOf(item);
       return settings.nestChildWorkspaces && item.parentWorkspace
-        ? [sectionKey, `C\0${item.parentWorkspace.key}`]
+        ? [sectionKey, `C\0${sectionKey}\0${item.parentWorkspace.key}`]
         : sectionKey;
     },
   });
 
-  const { workspacesBySection, pinnedWorkspaces, childrenByParentKey } = useMemo(() => {
+  const { workspacesBySection, pinnedWorkspaces, childrenBySection } = useMemo(() => {
     const sections = new Map<string, readonly WorkspaceRef[]>();
-    const children = settings.nestChildWorkspaces
-      ? new Map<string, readonly WorkspaceRef[]>()
+    const bySection = settings.nestChildWorkspaces
+      ? new Map<string, Map<string, readonly WorkspaceRef[]>>()
       : null;
     let pinned: readonly WorkspaceRef[] = EMPTY_WORKSPACE_REFS;
 
     for (const group of activeTabGroups) {
       if (group.items.length === 0) continue;
       if (group.key === "__pinned__") pinned = group.items;
-      else if (children && group.key.startsWith("C\0")) children.set(group.key.slice(2), group.items);
-      else sections.set(group.key, group.items);
+      else if (bySection && group.key.startsWith("C\0")) {
+        const sep = group.key.indexOf("\0", 2);
+        const sectionKey = group.key.slice(2, sep);
+        const parentKey = group.key.slice(sep + 1);
+        let map = bySection.get(sectionKey);
+        if (!map) {
+          map = new Map();
+          bySection.set(sectionKey, map);
+        }
+        map.set(parentKey, group.items);
+      } else {
+        sections.set(group.key, group.items);
+      }
     }
     return {
       workspacesBySection: sections,
       pinnedWorkspaces: pinned,
-      childrenByParentKey: children ?? EMPTY_CHILDREN_MAP,
+      childrenBySection: bySection,
     };
   }, [activeTabGroups, settings.nestChildWorkspaces]);
 
@@ -603,12 +546,18 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     [groupedUnassignedProjects, rawActiveProjects],
   );
 
+  const isActiveWorkspaceVisible = Boolean(
+    activeWorkspaceSummary &&
+      !activeWorkspaceSummary.isArchiving &&
+      (settings.showBackgroundWorkspaces || !activeWorkspaceSummary.isBackground),
+  );
+
   const activeWorkspaceLocation = useMemo(
     () =>
-      activeWorkspaceSummary
+      activeWorkspaceSummary && isActiveWorkspaceVisible
         ? resolveWorkspaceLocation(activeWorkspaceSummary, knownProjectKeys, settings.assignments, validTabIds)
         : null,
-    [activeWorkspaceSummary, knownProjectKeys, settings.assignments, validTabIds],
+    [activeWorkspaceSummary, isActiveWorkspaceVisible, knownProjectKeys, settings.assignments, validTabIds],
   );
 
   const live = {
@@ -637,37 +586,47 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     };
 
     const revealLocation = (location: { tabId: string; sectionKey: string }) => {
-      if (liveRef.current.effectiveActiveTabId !== location.tabId) persistActiveTab(location.tabId);
-      if (liveRef.current.collapsedProjectSet.has(location.sectionKey)) {
-        void enqueueDeviceSave((cur) =>
-          cur.collapsedProjects.includes(location.sectionKey)
-            ? { ...cur, collapsedProjects: cur.collapsedProjects.filter((k) => k !== location.sectionKey) }
-            : null,
-        );
-      }
+      const needTab = liveRef.current.effectiveActiveTabId !== location.tabId;
+      const needExpand = liveRef.current.collapsedProjectSet.has(location.sectionKey);
+      if (needTab) setLocalActiveTabId(location.tabId);
+      if (!needTab && !needExpand) return;
+      void enqueueDeviceSave((cur) => {
+        const nextTabId = needTab ? location.tabId : cur.activeTabId;
+        const hasCollapsed = needExpand && cur.collapsedProjects.includes(location.sectionKey);
+        if (nextTabId === cur.activeTabId && !hasCollapsed) return null;
+        return {
+          ...cur,
+          activeTabId: nextTabId,
+          collapsedProjects: hasCollapsed
+            ? cur.collapsedProjects.filter((k) => k !== location.sectionKey)
+            : cur.collapsedProjects,
+        };
+      });
     };
 
     const assignProject = async (projectKey: string, tabId: string) => {
-      const { t: tr, toast: to } = liveRef.current;
-      let destinationName = tabId === UNASSIGNED_TAB_ID ? tr("sidebar.unassigned") : "tab";
+      const before = liveRef.current;
+      const { t: tr, toast: to } = before;
+      const wasLastUnassigned =
+        before.effectiveActiveTabId === UNASSIGNED_TAB_ID &&
+        before.unassignedCount === 1 &&
+        !before.hasAnyStandaloneWorkspaces &&
+        tabId !== UNASSIGNED_TAB_ID;
+      let destinationName = tabId === UNASSIGNED_TAB_ID ? tr("sidebar.unassigned") : "";
       let moved = false;
       const ok = await enqueueHostSave((cur) => {
+        if (tabId !== UNASSIGNED_TAB_ID) {
+          const targetTab = cur.tabs.find((tab) => tab.id === tabId);
+          if (!targetTab) return null;
+          destinationName = targetTab.name;
+        }
         if (resolveAssignedTabId(projectKey, cur) === tabId) return null;
         moved = true;
-        if (tabId !== UNASSIGNED_TAB_ID) destinationName = cur.tabs.find((tab) => tab.id === tabId)?.name ?? "tab";
         return assignProjectToTab(cur, projectKey, tabId);
       });
       if (ok && moved) {
         to.show(tr("sidebar.movedProjectToast", { name: destinationName }), { variant: "success" });
-        const cur = liveRef.current;
-        if (
-          cur.effectiveActiveTabId === UNASSIGNED_TAB_ID &&
-          cur.unassignedCount === 1 &&
-          !cur.hasAnyStandaloneWorkspaces &&
-          tabId !== UNASSIGNED_TAB_ID
-        ) {
-          persistActiveTab(tabId);
-        }
+        if (wasLastUnassigned) persistActiveTab(tabId);
       }
     };
 
@@ -678,18 +637,21 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
       const { activeProjects: list, groupedUnassignedProjects: grouped, effectiveActiveTabId: tabId } =
         liveRef.current;
       const scopedKeys = getProjectReorderGroupKeys({ projectKey, activeProjects: list, groupedProjects: grouped });
-      const reordered = transform(scopedKeys);
-      if (!reordered) return Promise.resolve(false);
-      const nextOrder = applyScopedProjectOrder({
-        allTabProjectKeys: list.map((r) => r.key),
-        scopedGroupKeys: scopedKeys,
-        reorderedGroupKeys: reordered,
+      const allKeys = list.map((r) => r.key);
+      return enqueueHostSave((cur) => {
+        const nextOrder = reorderSavedKeys(allKeys, scopedKeys, cur.projectOrderByTab[tabId], transform);
+        return nextOrder ? setProjectOrderForTab(cur, tabId, nextOrder) : null;
       });
-      return enqueueHostSave((cur) => setProjectOrderForTab(cur, tabId, nextOrder));
     };
 
     const onReorderWorkspaces = (projectKey: string, orderedWorkspaceKeys: readonly string[]) => {
-      void enqueueHostSave((cur) => setWorkspaceOrderForProject(cur, projectKey, orderedWorkspaceKeys));
+      void enqueueHostSave((cur) =>
+        setWorkspaceOrderForProject(
+          cur,
+          projectKey,
+          mergePreservingHidden(orderedWorkspaceKeys, cur.workspaceOrderByProject[projectKey]),
+        ),
+      );
     };
 
     return {
@@ -715,8 +677,15 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
         orderedKeys: readonly string[],
         direction: -1 | 1,
       ) => {
-        const nextOrder = moveKeyInList(orderedKeys, workspaceKey, direction);
-        if (nextOrder) await enqueueHostSave((cur) => setWorkspaceOrderForProject(cur, projectKey, nextOrder));
+        await enqueueHostSave((cur) => {
+          const nextOrder = reorderSavedKeys(
+            orderedKeys,
+            orderedKeys,
+            cur.workspaceOrderByProject[projectKey],
+            (scoped) => moveKeyInList(scoped, workspaceKey, direction),
+          );
+          return nextOrder ? setWorkspaceOrderForProject(cur, projectKey, nextOrder) : null;
+        });
       },
       reorderStandaloneWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => {
         const nextOrder = reorderKeyList(
@@ -727,7 +696,6 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
         );
         if (nextOrder) onReorderWorkspaces(NO_PROJECT_SECTION_KEY, nextOrder);
       },
-      // Context callbacks (spread into SidebarContextValue)
       context: {
         onOpenWorkspace: (ref: WorkspaceRef) => liveRef.current.navigation.openWorkspace(ref),
         onOpenProject: (ref: ProjectRef) => liveRef.current.navigation.openProject(ref),
@@ -741,8 +709,8 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
               : [...cur.collapsedProjects, projectKey],
           }));
         },
-        onOpenProjectMenu: (ref: ProjectRef, name: string, path: string, anchor: MenuAnchor) =>
-          setActiveMenu({ kind: "project", target: { ref, name, path, anchor } }),
+        onOpenProjectMenu: (ref: ProjectRef, anchor: MenuAnchor) =>
+          setActiveMenu({ kind: "project", target: { ref, anchor } }),
         onOpenWorkspaceMenu: (ref: WorkspaceRef, anchor: MenuAnchor, reorderContext?: WorkspaceReorderContext) =>
           setActiveMenu({ kind: "workspace", target: { ref, anchor, reorderContext } }),
         onQuickArchiveWorkspace: (ref: WorkspaceRef, title: string) =>
@@ -759,30 +727,55 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     };
   }, [enqueueDeviceSave, enqueueHostSave]);
 
-  const lastAutoFollowedKeyRef = useRef<string | null>(null);
+  const lastAutoFollowedRef = useRef<{ key: string; tabId: string } | null>(null);
   useEffect(() => {
     if (!activeWorkspaceKey) {
-      lastAutoFollowedKeyRef.current = null;
+      lastAutoFollowedRef.current = null;
       return;
     }
+    if (!activeWorkspaceLocation) return;
+    // Wait for projects to hydrate if the active workspace belongs to a project not yet loaded.
     if (
-      !activeWorkspaceLocation ||
+      activeWorkspaceSummary?.project &&
+      !knownProjectKeys.has(activeWorkspaceSummary.project.key) &&
+      projects.length === 0
+    ) {
+      return;
+    }
+    const prev = lastAutoFollowedRef.current;
+    const upgradedFromUnassigned =
+      prev?.key === activeWorkspaceKey &&
+      prev.tabId === UNASSIGNED_TAB_ID &&
+      activeWorkspaceLocation.tabId !== UNASSIGNED_TAB_ID;
+    if (
       !shouldAutoFollowWorkspace({
         hostSettingsStatus: hostSettings.status,
         deviceSettingsStatus: deviceSettings.status,
         followActiveWorkspace: settings.followActiveWorkspace,
         activeWorkspaceKey,
-        lastFollowedWorkspaceKey: lastAutoFollowedKeyRef.current,
+        lastFollowedWorkspaceKey: upgradedFromUnassigned ? null : (prev?.key ?? null),
         hasLocation: true,
       })
     ) {
       return;
     }
-    lastAutoFollowedKeyRef.current = activeWorkspaceKey;
+    lastAutoFollowedRef.current = { key: activeWorkspaceKey, tabId: activeWorkspaceLocation.tabId };
     actions.revealLocation(activeWorkspaceLocation);
-  }, [actions, activeWorkspaceKey, activeWorkspaceLocation, deviceSettings.status, hostSettings.status, settings.followActiveWorkspace]);
+  }, [
+    actions,
+    activeWorkspaceKey,
+    activeWorkspaceLocation,
+    activeWorkspaceSummary?.project,
+    deviceSettings.status,
+    hostSettings.status,
+    knownProjectKeys,
+    projects.length,
+    settings.followActiveWorkspace,
+  ]);
 
+  const actionsReady = hostSettings.status === "ready" && deviceSettings.status !== "loading";
   useEffect(() => {
+    if (!actionsReady) return;
     return registerSidebarActionListener((command: SidebarActionCommand) => {
       const cur = liveRef.current;
       if (command.type === "tab.next" || command.type === "tab.previous") {
@@ -812,7 +805,18 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
         actions.openCreateTab();
       }
     });
-  }, [actions]);
+  }, [actions, actionsReady]);
+
+  // Clear stale local tab selection or manage-tab modal if the tab was deleted externally.
+  useEffect(() => {
+    if (hostSettings.status !== "ready") return;
+    if (localActiveTabId && localActiveTabId !== UNASSIGNED_TAB_ID && !validTabIds.has(localActiveTabId)) {
+      setLocalActiveTabId(null);
+    }
+    if (activeModal?.kind === "manage-tab" && !validTabIds.has(activeModal.tabId)) {
+      setActiveModal(null);
+    }
+  }, [activeModal, hostSettings.status, localActiveTabId, validTabIds]);
 
   const sidebarContextValue = useMemo<SidebarContextValue>(
     () => ({
@@ -859,10 +863,14 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
   }
 
   if (hostSettings.status !== "ready") {
-    const errorButton = (label: string, onPress: () => void) => (
+    const errorButton = (label: string, onPress: () => void, disabled = false) => (
       <Pressable
         accessibilityRole="button"
-        style={[staticStyles.retryButton, { backgroundColor: theme.colors.surface2 }]}
+        disabled={disabled}
+        style={[
+          staticStyles.retryButton,
+          { backgroundColor: theme.colors.surface2, opacity: disabled ? 0.45 : 1 },
+        ]}
         onPress={onPress}
       >
         <Text style={[staticStyles.retryButtonText, text.tab]}>{label}</Text>
@@ -871,10 +879,15 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     return (
       <View style={staticStyles.errorBox}>
         <Text style={text.tabDanger}>{t("sidebar.loadTabsError", { error: hostSettings.error })}</Text>
+        {hostSettings.saveError ? (
+          <Text style={text.tabDanger}>
+            {t("settings.saveFailed", { error: hostSettings.saveError })}
+          </Text>
+        ) : null}
         <View style={staticStyles.errorActionsRow}>
-          {errorButton(t("sidebar.retry"), () => void hostSettings.reload())}
+          {errorButton(t("sidebar.retry"), () => void hostSettings.reload(), hostSettings.saving)}
           {hostSettings.status === "invalid"
-            ? errorButton(t("sidebar.resetTabs"), () => void hostSettings.reset())
+            ? errorButton(t("sidebar.resetTabs"), () => void hostSettings.reset(), hostSettings.saving)
             : null}
         </View>
       </View>
@@ -895,6 +908,11 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
   const activeWorkspaceTitle = activeWorkspaceSummary
     ? activeWorkspaceSummary.title?.trim() || activeWorkspaceSummary.name
     : "";
+  const activeProjectKey = activeWorkspaceSummary
+    ? activeWorkspaceSummary.isPinned && settings.showPinnedSection
+      ? null
+      : (activeWorkspaceSummary.project?.key ?? null)
+    : undefined;
   const managingTabIndex =
     activeModal?.kind === "manage-tab"
       ? settings.tabs.findIndex((tab) => tab.id === activeModal.tabId)
@@ -905,21 +923,30 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
     projectRef: ProjectRef,
     showBadge: boolean,
     dragScopeId: string = effectiveActiveTabId,
-  ) => (
-    <ProjectSection
-      key={projectRef.key}
-      projectRef={projectRef}
-      tabId={dragScopeId}
-      hostLabel={hostLabelById.get(projectRef.hostId) ?? null}
-      showHostBadge={showBadge}
-      workspaces={workspacesBySection.get(projectRef.key) ?? EMPTY_WORKSPACE_REFS}
-      childrenByParentKey={childrenByParentKey}
-      workspaceOrder={settings.workspaceOrderByProject[projectRef.key]}
-      activeWorkspaceKey={activeWorkspaceKey}
-      renamingWorkspaceKey={renamingWorkspaceKey}
-      collapsed={collapsedProjectSet.has(projectRef.key)}
-    />
-  );
+  ) => {
+    const sectionWorkspaces = workspacesBySection.get(projectRef.key) ?? EMPTY_WORKSPACE_REFS;
+    const projectActiveKey =
+      activeProjectKey === undefined || activeProjectKey === projectRef.key ? activeWorkspaceKey : null;
+    const projectRenamingKey =
+      renamingWorkspaceKey && sectionWorkspaces.some((w) => w.key === renamingWorkspaceKey)
+        ? renamingWorkspaceKey
+        : null;
+    return (
+      <ProjectSection
+        key={projectRef.key}
+        projectRef={projectRef}
+        tabId={dragScopeId}
+        hostLabel={hostLabelById.get(projectRef.hostId) ?? null}
+        showHostBadge={showBadge}
+        workspaces={sectionWorkspaces}
+        childrenByParentKey={childrenBySection?.get(projectRef.key) ?? EMPTY_CHILDREN_MAP}
+        workspaceOrder={settings.workspaceOrderByProject[projectRef.key]}
+        activeWorkspaceKey={projectActiveKey}
+        renamingWorkspaceKey={projectRenamingKey}
+        collapsed={collapsedProjectSet.has(projectRef.key)}
+      />
+    );
+  };
 
   const projectMenuGroupKeys =
     activeMenu?.kind === "project"
@@ -1040,7 +1067,7 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
                   { minHeight: metrics.headerMinHeight, paddingVertical: metrics.projectPaddingVertical },
                 ]}
               >
-                <Icon name="FolderOff" size={metrics.iconSize} color={theme.colors.foregroundMuted} />
+                <Icon name="FolderX" size={metrics.iconSize} color={theme.colors.foregroundMuted} />
                 <Text numberOfLines={1} style={[staticStyles.noProjectTitle, text.baseMuted]}>
                   {t("sidebar.noProject")}
                 </Text>
@@ -1140,17 +1167,25 @@ export function TabbedSidebarView({ theme, layout, navigation, active }: PluginS
             saving={hostSettings.saving}
             onClose={actions.closeModal}
             onSave={async (tabId, patch) => {
-              if (await enqueueHostSave((cur) => updateWorkspaceTab(cur, tabId, patch))) {
-                setActiveModal(null);
-              }
+              if (await enqueueHostSave((cur) => updateWorkspaceTab(cur, tabId, patch))) setActiveModal(null);
             }}
             onMove={async (tabId, direction) => {
               await enqueueHostSave((cur) => moveWorkspaceTab(cur, tabId, direction));
             }}
             onDelete={async (tabId) => {
-              if (await enqueueHostSave((cur) => deleteWorkspaceTab(cur, tabId))) {
+              let fallbackTabId = UNASSIGNED_TAB_ID;
+              const ok = await enqueueHostSave((cur) => {
+                const next = deleteWorkspaceTab(cur, tabId);
+                const willHaveUnassigned =
+                  hasUnassignedContent || Object.values(cur.assignments).includes(tabId);
+                fallbackTabId = willHaveUnassigned
+                  ? UNASSIGNED_TAB_ID
+                  : (next.tabs[0]?.id ?? UNASSIGNED_TAB_ID);
+                return next;
+              });
+              if (ok) {
                 setActiveModal(null);
-                if (effectiveActiveTabId === tabId) actions.persistActiveTab(UNASSIGNED_TAB_ID);
+                if (effectiveActiveTabId === tabId) actions.persistActiveTab(fallbackTabId);
               }
             }}
           />
