@@ -24,6 +24,14 @@ const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const FORBIDDEN_PNG_CHUNKS = new Set(["eXIf", "tEXt", "iTXt", "zTXt", "tIME"]);
 const PERSONAL_PATH_RE = /(?:\/home\/|\/Users\/|C:\\Users\\)/;
 const PRIVATE_LEAK_RE = /(?:^|[^A-Za-z0-9_])(?:\.paseo|internal-docs)(?:\/|\b)/;
+const MAINTAINER_DOC_PATTERNS = [
+  /\bbin\/release\b/i,
+  /\bbin\/deploy\b/i,
+  /\bbin\/merge\b/i,
+  /submit-plugin\.yml/i,
+  /\bnpm-release\b/i,
+  /\btrusted\s+publisher\b/i,
+];
 const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const OVERVIEW_TR_RE = /^OVERVIEW\.[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*\.md$/;
 
@@ -339,6 +347,18 @@ describe("Paseo directory and public npm release contracts", { concurrency: true
       if (rel !== ".gitignore" && rel !== "package-lock.json" && !rel.startsWith("tests/")) {
         assert.doesNotMatch(text, PERSONAL_PATH_RE, `${rel} leaks personal path`);
         assert.doesNotMatch(text, PRIVATE_LEAK_RE, `${rel} leaks private path`);
+      }
+    }
+  });
+
+  test("excludes maintainer release, deploy, merge, and directory submission instructions from public docs and AGENTS.md", () => {
+    const overviews = readdirSync(REPO_ROOT).filter((n) => n === "OVERVIEW.md" || OVERVIEW_TR_RE.test(n));
+    assert.ok(overviews.includes("OVERVIEW.md"));
+    const publicDocs = ["README.md", "AGENTS.md", ...overviews];
+    for (const rel of publicDocs) {
+      const text = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      for (const pattern of MAINTAINER_DOC_PATTERNS) {
+        assert.doesNotMatch(text, pattern, `${rel} must not contain maintainer release/submission reference matching ${pattern}`);
       }
     }
   });

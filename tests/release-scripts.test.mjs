@@ -283,10 +283,20 @@ fi
     assert.equal(readLog(noStamp.ghLogPath).length, 0);
   });
 
-  test("bin/deploy works without gh, rejects bad/empty args, supports dry-run offline checks, enforces clean synced main, and adapts tag guidance", async () => {
+  test("bin/deploy works without gh, rejects bad/empty args, supports dry-run offline checks, enforces clean synced main, and prints neutral verification output", async () => {
+    const assertNeutralDeployOutput = (stdout, shortSha) => {
+      assert.ok(
+        stdout.includes(`Verified @presswow/paseo-tabbed-sidebar@1.0.0 (${shortSha})`),
+        `expected verified package line for ${shortSha}, got:\n${stdout}`,
+      );
+      assert.doesNotMatch(stdout, /submit-plugin\.yml/i);
+      assert.doesNotMatch(stdout, /\.\/bin\/release|\bbin\/release\b/i);
+    };
+
     await Promise.all([
       (async () => {
         const sb = makeSandbox({ hideGh: true });
+        const shortSha = await sb.git("rev-parse", "--short", "HEAD");
         const [help, bogus, emptyArg] = await Promise.all([sb.deploy(["--help"]), sb.deploy(["--bogus"]), sb.deploy([""])]);
         assert.deepEqual([help.status, bogus.status, emptyArg.status], [0, 2, 2]);
         await sb.git("checkout", "-b", "feat/deploy-test");
@@ -294,23 +304,23 @@ fi
         writeFileSync(path.join(sb.repoDir, "dirty.tmp"), "dirty\n");
         const dry = await sb.deploy(["--dry-run"]);
         assert.equal(dry.status, 0, dry.stderr);
-        assert.ok(dry.stdout.includes("paseo plugin add npm:@presswow/paseo-tabbed-sidebar@1.0.0"));
-        assert.ok(dry.stdout.includes("https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"));
+        assertNeutralDeployOutput(dry.stdout, shortSha);
         assert.ok(readLog(sb.checkLogPath).includes("offline=true"));
       })(),
       (async () => {
         const sb = makeSandbox({ hideGh: true });
+        const shortSha = await sb.git("rev-parse", "--short", "HEAD");
         writeFileSync(path.join(sb.repoDir, "dirty.tmp"), "dirty\n");
         assert.notEqual((await sb.deploy()).status, 0);
         rmSync(path.join(sb.repoDir, "dirty.tmp"));
         assert.notEqual((await sb.deploy([], { TEST_FAIL_CHECK: "1" })).status, 0);
         const beforeTag = await sb.deploy();
         assert.equal(beforeTag.status, 0, beforeTag.stderr);
-        assert.ok(beforeTag.stdout.includes("./bin/release 1.0.0"));
+        assertNeutralDeployOutput(beforeTag.stdout, shortSha);
         await sb.git("tag", "-a", "v1.0.0", "-m", "Release v1.0.0");
         const afterTag = await sb.deploy();
         assert.equal(afterTag.status, 0, afterTag.stderr);
-        assert.ok(!afterTag.stdout.includes("./bin/release 1.0.0") && afterTag.stdout.includes("./bin/release"));
+        assertNeutralDeployOutput(afterTag.stdout, shortSha);
       })(),
       (async () => {
         const sb = makeSandbox({ hideGh: true });
