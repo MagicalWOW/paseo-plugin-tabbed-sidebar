@@ -6,7 +6,14 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
-import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   type GestureResponderEvent,
   Platform,
@@ -18,8 +25,9 @@ import {
   type TextStyle,
   View,
 } from "react-native";
-import type { TabbedWorkspacesSettings } from "../shared/settings";
+import type { TabbedSidebarSettings } from "../shared/settings";
 import type { AnchorRect, MenuAnchor } from "./context-menu-position";
+import { isArchivableDoneWorkspace, shallowEqualRecord } from "./sidebar-helpers";
 import type { SidebarDensityMetrics, SidebarTypography } from "./theme-metrics";
 import { messages } from "./translations";
 import { attachWebTooltip, type DropEdge, getWebElementRect } from "./web";
@@ -34,37 +42,63 @@ function useSidebarTranslation() {
 }
 export type SidebarT = ReturnType<typeof useSidebarTranslation>;
 
-export interface SidebarTextStyles {
-  readonly xsMuted: TextStyle;
-  readonly smMuted: TextStyle;
-  readonly smAccent: TextStyle;
-  readonly smSuccess: TextStyle;
-  readonly smDanger: TextStyle;
-  readonly tab: TextStyle;
-  readonly tabMuted: TextStyle;
-  readonly tabDanger: TextStyle;
-  readonly base: TextStyle;
-  readonly baseMuted: TextStyle;
+export { shallowEqualRecord };
+
+const minuteListeners = new Set<() => void>();
+let minuteNowMs = Date.now();
+let minuteTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeMinuteNow(listener: () => void): () => void {
+  if (minuteListeners.size === 0) {
+    minuteNowMs = Date.now();
+    minuteTimer = setInterval(() => {
+      minuteNowMs = Date.now();
+      for (const notify of minuteListeners) notify();
+    }, 60_000);
+  }
+  minuteListeners.add(listener);
+  return () => {
+    minuteListeners.delete(listener);
+    if (minuteListeners.size === 0 && minuteTimer !== null) {
+      clearInterval(minuteTimer);
+      minuteTimer = null;
+    }
+  };
+}
+
+export function useMinuteNow(): number {
+  return useSyncExternalStore(
+    subscribeMinuteNow,
+    () => minuteNowMs,
+    () => minuteNowMs,
+  );
 }
 
 export function createSidebarTextStyles(
   theme: PluginSidebarViewProps["theme"],
   typography: SidebarTypography,
-): SidebarTextStyles {
+) {
   const { colors } = theme;
+  const s = (fontSize: number, lineHeight: number, color: string): TextStyle => ({
+    fontSize,
+    lineHeight,
+    color,
+  });
   return {
-    xsMuted: { fontSize: typography.xs, lineHeight: typography.xsLineHeight, color: colors.foregroundMuted },
-    smMuted: { fontSize: typography.sm, lineHeight: typography.smLineHeight, color: colors.foregroundMuted },
-    smAccent: { fontSize: typography.sm, lineHeight: typography.smLineHeight, color: colors.accent },
-    smSuccess: { fontSize: typography.sm, lineHeight: typography.smLineHeight, color: colors.statusSuccess },
-    smDanger: { fontSize: typography.sm, lineHeight: typography.smLineHeight, color: colors.statusDanger },
-    tab: { fontSize: typography.tab, lineHeight: typography.tabLineHeight, color: colors.foreground },
-    tabMuted: { fontSize: typography.tab, lineHeight: typography.tabLineHeight, color: colors.foregroundMuted },
-    tabDanger: { fontSize: typography.tab, lineHeight: typography.tabLineHeight, color: colors.statusDanger },
-    base: { fontSize: typography.base, lineHeight: typography.baseLineHeight, color: colors.foreground },
-    baseMuted: { fontSize: typography.base, lineHeight: typography.baseLineHeight, color: colors.foregroundMuted },
-  };
+    xsMuted: s(typography.xs, typography.xsLineHeight, colors.foregroundMuted),
+    smMuted: s(typography.sm, typography.smLineHeight, colors.foregroundMuted),
+    smAccent: s(typography.sm, typography.smLineHeight, colors.accent),
+    smSuccess: s(typography.sm, typography.smLineHeight, colors.statusSuccess),
+    smDanger: s(typography.sm, typography.smLineHeight, colors.statusDanger),
+    tab: s(typography.tab, typography.tabLineHeight, colors.foreground),
+    tabMuted: s(typography.tab, typography.tabLineHeight, colors.foregroundMuted),
+    tabDanger: s(typography.tab, typography.tabLineHeight, colors.statusDanger),
+    base: s(typography.base, typography.baseLineHeight, colors.foreground),
+    baseMuted: s(typography.base, typography.baseLineHeight, colors.foregroundMuted),
+  } as const;
 }
+
+export type SidebarTextStyles = ReturnType<typeof createSidebarTextStyles>;
 
 export interface SidebarContextValue {
   readonly theme: PluginSidebarViewProps["theme"];
@@ -73,7 +107,7 @@ export interface SidebarContextValue {
   readonly metrics: SidebarDensityMetrics;
   readonly text: SidebarTextStyles;
   readonly t: SidebarT;
-  readonly sortWorkspacesBy: TabbedWorkspacesSettings["sortWorkspacesBy"];
+  readonly sortWorkspacesBy: TabbedSidebarSettings["sortWorkspacesBy"];
   readonly nestChildWorkspaces: boolean;
   readonly showStatusText: boolean;
   readonly showBranch: boolean;
@@ -117,12 +151,7 @@ export function useArchivableDoneWorkspaces(
 ): readonly WorkspaceRef[] {
   return useWorkspaces({
     where: (item) =>
-      item.project?.key === projectKey &&
-      !item.archivingAt &&
-      (showBackgroundWorkspaces || !item.background) &&
-      item.indicator === "done" &&
-      !item.pinnedAt &&
-      item.ref.key !== activeWorkspaceKey,
+      isArchivableDoneWorkspace(item, { projectKey, activeWorkspaceKey, showBackgroundWorkspaces }),
   });
 }
 
@@ -152,40 +181,28 @@ export function handleEnterKey(event: TextInputKeyPressEvent, onSubmit: () => vo
   }
 }
 
-export function measureAnchor(
+function measureAnchor(
   node: View | null,
   fallbackEvent?: GestureResponderEvent,
 ): Promise<AnchorRect> {
-  if (Platform.OS === "web") {
-    const webRect = getWebElementRect(node);
-    if (webRect) return Promise.resolve(webRect);
-  }
+  const webRect = getWebElementRect(node);
+  if (webRect) return Promise.resolve(webRect);
+  const fallback: AnchorRect = {
+    x: fallbackEvent?.nativeEvent.pageX ?? 16,
+    y: fallbackEvent?.nativeEvent.pageY ?? 80,
+    width: 0,
+    height: 0,
+  };
+  if (!node || typeof node.measureInWindow !== "function") return Promise.resolve(fallback);
   return new Promise((resolve) => {
-    const fallback = (): AnchorRect => ({
-      x: fallbackEvent?.nativeEvent.pageX ?? 16,
-      y: fallbackEvent?.nativeEvent.pageY ?? 80,
-      width: 0,
-      height: 0,
-    });
-    if (!node || typeof node.measureInWindow !== "function") {
-      resolve(fallback());
-      return;
-    }
     try {
-      node.measureInWindow((x, y, width, height) => {
-        resolve(
-          typeof x === "number" &&
-            typeof y === "number" &&
-            typeof width === "number" &&
-            typeof height === "number" &&
-            Number.isFinite(x) &&
-            Number.isFinite(y)
-            ? { x, y, width, height }
-            : fallback(),
-        );
-      });
+      node.measureInWindow((x, y, width, height) =>
+        resolve(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
+          ? { x, y, width, height }
+          : fallback),
+      );
     } catch {
-      resolve(fallback());
+      resolve(fallback);
     }
   });
 }
@@ -213,11 +230,7 @@ const uiStyles = StyleSheet.create({
 export function DropLine({ color, spaced = false }: { color: string; spaced?: boolean }) {
   return (
     <View
-      style={[
-        uiStyles.dropLine,
-        spaced ? uiStyles.dropLineSpaced : null,
-        { backgroundColor: color },
-      ]}
+      style={[uiStyles.dropLine, spaced ? uiStyles.dropLineSpaced : null, { backgroundColor: color }]}
     />
   );
 }

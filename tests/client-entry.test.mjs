@@ -17,7 +17,7 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const INDEX_CLIENT_URL = pathToFileURL(path.join(REPO_ROOT, "index.client.tsx")).href;
 const STUB_COMPONENTS_URL =
-  "data:text/javascript,export function TabbedWorkspacesSettingsScreen(){} export function TabbedSidebarView(){}";
+  "data:text/javascript,export function TabbedSidebarSettingsScreen(){} export function TabbedSidebarView(){}";
 const TRANSLATIONS_SDK_URL = pathToFileURL(
   path.join(REPO_ROOT, "node_modules/@getpaseo/plugin/dist/client/translations.js"),
 ).href;
@@ -131,6 +131,7 @@ describe("index.client.tsx contribution contract", () => {
 
     // Sidebar view and settings screen registrations use localized PluginMessage titles.
     assert.equal(sidebarViews.length, 1);
+    assert.equal(SIDEBAR_VIEW_ID, "tabbed-sidebar");
     assert.equal(sidebarViews[0].id, SIDEBAR_VIEW_ID);
     assert.equal(typeof sidebarViews[0].Component, "function");
     assert.notEqual(

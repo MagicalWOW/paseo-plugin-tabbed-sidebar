@@ -47,14 +47,24 @@ interface WebDomElement {
 const MIME_TYPE = "application/x-paseo-tabbed-drag";
 const NOOP = () => {};
 
+let activeDrag: ActiveDragPayload | null = null;
+let lastDragEndAt = 0;
+
 export function combineCleanups(...cleanups: readonly (() => void)[]): () => void {
   return () => {
     for (const cleanup of cleanups) cleanup();
   };
 }
 
-let activeDrag: ActiveDragPayload | null = null;
-let lastDragEndAt = 0;
+function listen<E>(
+  el: WebDomElement,
+  type: string,
+  handler: (event: E) => void,
+): () => void {
+  const fn = handler as (event: never) => void;
+  el.addEventListener(type, fn);
+  return () => el.removeEventListener(type, fn);
+}
 
 function matchesPayload(a: ActiveDragPayload | null, b: ActiveDragPayload): boolean {
   return a !== null && a.kind === b.kind && a.key === b.key && a.scopeKey === b.scopeKey;
@@ -66,32 +76,18 @@ function asWebElement(node: unknown, requireRect = false): WebDomElement | null 
   if (typeof el.addEventListener !== "function" || typeof el.removeEventListener !== "function") {
     return null;
   }
-  if (requireRect && typeof el.getBoundingClientRect !== "function") return null;
-  return el as WebDomElement;
-}
-
-function isOutsideRect(rect: WebRect, event: WebDragEvent): boolean {
-  return (
-    event.clientX <= rect.left ||
-    event.clientX >= rect.left + rect.width ||
-    event.clientY <= rect.top ||
-    event.clientY >= rect.top + rect.height
-  );
+  return requireRect && typeof el.getBoundingClientRect !== "function" ? null : (el as WebDomElement);
 }
 
 function computeDropEdge(
-  element: WebDomElement,
+  el: WebDomElement,
   event: WebDragEvent,
   axis: "vertical" | "horizontal",
 ): DropEdge {
-  const rect = element.getBoundingClientRect();
+  const rect = el.getBoundingClientRect();
   return axis === "horizontal"
-    ? event.clientX < rect.left + rect.width / 2
-      ? "before"
-      : "after"
-    : event.clientY < rect.top + rect.height / 2
-      ? "before"
-      : "after";
+    ? event.clientX < rect.left + rect.width / 2 ? "before" : "after"
+    : event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 function readDragPayload(event: WebDragEvent): ActiveDragPayload | null {
@@ -116,13 +112,13 @@ function readDragPayload(event: WebDragEvent): ActiveDragPayload | null {
   return null;
 }
 
-function acceptDragEvent(event: WebDragEvent): void {
+function acceptDrag(event: WebDragEvent): void {
   event.preventDefault();
   event.stopPropagation();
   if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
 }
 
-function completeDrop(event: WebDragEvent): void {
+function finishDrop(event: WebDragEvent): void {
   event.preventDefault();
   event.stopPropagation();
   activeDrag = null;
@@ -173,8 +169,9 @@ export function attachWebDraggable(
   if (!element) return NOOP;
 
   let dragging = false;
+  element.draggable = true;
 
-  const onDragStart = (event: WebDragEvent) => {
+  const offStart = listen<WebDragEvent>(element, "dragstart", (event) => {
     event.stopPropagation();
     dragging = true;
     activeDrag = payload;
@@ -188,22 +185,18 @@ export function attachWebDraggable(
       }
     }
     callbacks.onDragStart?.(payload);
-  };
+  });
 
-  const onDragEnd = () => {
+  const offEnd = listen<WebDragEvent>(element, "dragend", () => {
     dragging = false;
     if (matchesPayload(activeDrag, payload)) activeDrag = null;
     lastDragEndAt = Date.now();
     callbacks.onDragEnd?.();
-  };
-
-  element.draggable = true;
-  element.addEventListener("dragstart", onDragStart);
-  element.addEventListener("dragend", onDragEnd);
+  });
 
   return () => {
-    element.removeEventListener("dragstart", onDragStart);
-    element.removeEventListener("dragend", onDragEnd);
+    offStart();
+    offEnd();
     element.draggable = false;
     if (dragging || matchesPayload(activeDrag, payload)) {
       const wasDragging = dragging;
@@ -226,23 +219,37 @@ function attachWebDropListeners(
   const element = asWebElement(node, true);
   if (!element) return NOOP;
 
-  const handleOver = (event: WebDragEvent) =>
-    handlers.onDragOver(element, event, readDragPayload(event));
-  const handleLeave = (event: WebDragEvent) => {
-    if (isOutsideRect(element.getBoundingClientRect(), event)) handlers.onLeave();
-  };
-  const handleDrop = (event: WebDragEvent) =>
-    handlers.onDrop(element, event, readDragPayload(event));
-
-  element.addEventListener("dragover", handleOver);
-  element.addEventListener("dragleave", handleLeave);
-  element.addEventListener("drop", handleDrop);
+  const offOver = listen<WebDragEvent>(element, "dragover", (e) =>
+    handlers.onDragOver(element, e, readDragPayload(e)),
+  );
+  const offLeave = listen<WebDragEvent>(element, "dragleave", (e) => {
+    const r = element.getBoundingClientRect();
+    if (e.clientX <= r.left || e.clientX >= r.left + r.width || e.clientY <= r.top || e.clientY >= r.top + r.height) {
+      handlers.onLeave();
+    }
+  });
+  const offDrop = listen<WebDragEvent>(element, "drop", (e) =>
+    handlers.onDrop(element, e, readDragPayload(e)),
+  );
 
   return () => {
-    element.removeEventListener("dragover", handleOver);
-    element.removeEventListener("dragleave", handleLeave);
-    element.removeEventListener("drop", handleDrop);
+    offOver();
+    offLeave();
+    offDrop();
     handlers.onLeave();
+  };
+}
+
+function trackedSetter<T>(initial: T, notify: (next: T) => void) {
+  let current = initial;
+  return {
+    get: () => current,
+    set: (next: T) => {
+      if (current !== next) {
+        current = next;
+        notify(next);
+      }
+    },
   };
 }
 
@@ -257,13 +264,7 @@ export function attachWebReorderDropTarget(
     onDrop: (draggedKey: string, edge: DropEdge) => void;
   },
 ): () => void {
-  let edge: DropEdge | null = null;
-  const setEdge = (next: DropEdge | null) => {
-    if (edge !== next) {
-      edge = next;
-      options.onEdgeChange(next);
-    }
-  };
+  const edge = trackedSetter<DropEdge | null>(null, options.onEdgeChange);
   const matches = (payload: ActiveDragPayload | null): payload is ActiveDragPayload =>
     Boolean(
       payload &&
@@ -275,19 +276,19 @@ export function attachWebReorderDropTarget(
   return attachWebDropListeners(node, {
     onDragOver: (el, event, payload) => {
       if (!matches(payload)) {
-        setEdge(null);
+        edge.set(null);
         return;
       }
-      acceptDragEvent(event);
-      setEdge(computeDropEdge(el, event, options.axis));
+      acceptDrag(event);
+      edge.set(computeDropEdge(el, event, options.axis));
     },
-    onLeave: () => setEdge(null),
+    onLeave: () => edge.set(null),
     onDrop: (el, event, payload) => {
-      const resolvedEdge = edge ?? computeDropEdge(el, event, options.axis);
-      setEdge(null);
+      const resolved = edge.get() ?? computeDropEdge(el, event, options.axis);
+      edge.set(null);
       if (!matches(payload)) return;
-      completeDrop(event);
-      options.onDrop(payload.key, resolvedEdge);
+      finishDrop(event);
+      options.onDrop(payload.key, resolved);
     },
   });
 }
@@ -303,20 +304,8 @@ export function attachWebTabDropTarget(
     onDropTab: (draggedTabId: string, edge: DropEdge) => void;
   },
 ): () => void {
-  let projectHover = false;
-  let tabEdge: DropEdge | null = null;
-  const setHover = (next: boolean) => {
-    if (projectHover !== next) {
-      projectHover = next;
-      options.onProjectHoverChange(next);
-    }
-  };
-  const setEdge = (next: DropEdge | null) => {
-    if (tabEdge !== next) {
-      tabEdge = next;
-      options.onTabReorderEdgeChange(next);
-    }
-  };
+  const projectHover = trackedSetter<boolean>(false, options.onProjectHoverChange);
+  const tabEdge = trackedSetter<DropEdge | null>(null, options.onTabReorderEdgeChange);
   const canAcceptTab = (payload: ActiveDragPayload) =>
     payload.kind === "tab" && options.isCustom && payload.key !== options.tabId;
 
@@ -324,30 +313,30 @@ export function attachWebTabDropTarget(
     onDragOver: (el, event, payload) => {
       if (!payload) return;
       if (payload.kind === "project") {
-        acceptDragEvent(event);
-        setEdge(null);
-        setHover(true);
+        acceptDrag(event);
+        tabEdge.set(null);
+        projectHover.set(true);
       } else if (canAcceptTab(payload)) {
-        acceptDragEvent(event);
-        setHover(false);
-        setEdge(computeDropEdge(el, event, "horizontal"));
+        acceptDrag(event);
+        projectHover.set(false);
+        tabEdge.set(computeDropEdge(el, event, "horizontal"));
       }
     },
     onLeave: () => {
-      setHover(false);
-      setEdge(null);
+      projectHover.set(false);
+      tabEdge.set(null);
     },
     onDrop: (el, event, payload) => {
-      const resolvedEdge = tabEdge ?? computeDropEdge(el, event, "horizontal");
-      setHover(false);
-      setEdge(null);
+      const resolved = tabEdge.get() ?? computeDropEdge(el, event, "horizontal");
+      projectHover.set(false);
+      tabEdge.set(null);
       if (!payload) return;
       if (payload.kind === "project") {
-        completeDrop(event);
+        finishDrop(event);
         options.onDropProject(payload.key);
       } else if (canAcceptTab(payload)) {
-        completeDrop(event);
-        options.onDropTab(payload.key, resolvedEdge);
+        finishDrop(event);
+        options.onDropTab(payload.key, resolved);
       }
     },
   });
@@ -360,20 +349,16 @@ export function attachWebContextMenu(
   const element = asWebElement(node);
   if (!element) return NOOP;
 
-  const handler = (event: {
-    clientX: number;
-    clientY: number;
-    preventDefault(): void;
-    stopPropagation(): void;
-  }) => {
-    if (activeDrag !== null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onContextMenu({ x: event.clientX, y: event.clientY, width: 0, height: 0 });
-  };
-
-  element.addEventListener("contextmenu", handler);
-  return () => element.removeEventListener("contextmenu", handler);
+  return listen<{ clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }>(
+    element,
+    "contextmenu",
+    (event) => {
+      if (activeDrag !== null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onContextMenu({ x: event.clientX, y: event.clientY, width: 0, height: 0 });
+    },
+  );
 }
 
 export function attachWebHover(
@@ -383,13 +368,11 @@ export function attachWebHover(
   const element = asWebElement(node);
   if (!element) return NOOP;
 
-  const enter = () => onHoverChange(true);
-  const leave = () => onHoverChange(false);
-  element.addEventListener("mouseenter", enter);
-  element.addEventListener("mouseleave", leave);
+  const offEnter = listen(element, "mouseenter", () => onHoverChange(true));
+  const offLeave = listen(element, "mouseleave", () => onHoverChange(false));
   return () => {
-    element.removeEventListener("mouseenter", enter);
-    element.removeEventListener("mouseleave", leave);
+    offEnter();
+    offLeave();
     onHoverChange(false);
   };
 }

@@ -9,6 +9,7 @@ import {
   DropLine,
   eventAnchor,
   IconActionButton,
+  shallowEqualRecord,
   useSidebarContext,
   type WorkspaceReorderContext,
 } from "./sidebar-ui";
@@ -66,7 +67,6 @@ function WorkspaceTree({
   projectKey,
   activeWorkspaceKey,
   renamingWorkspaceKey,
-  nowMs,
   allVisibleKeys,
   childrenByParentKey,
   rootReorderContext,
@@ -77,45 +77,46 @@ function WorkspaceTree({
   projectKey: string;
   activeWorkspaceKey: string | null;
   renamingWorkspaceKey: string | null;
-  nowMs?: number;
-  allVisibleKeys: ReadonlySet<string>;
+  allVisibleKeys: ReadonlySet<string> | null;
   childrenByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
   rootReorderContext?: WorkspaceReorderContext;
   depth: number;
   onReorderWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
 }) {
-  const children = depth < 3 ? childrenByParentKey.get(reference.key) : undefined;
+  const rawChildren = depth < 3 && allVisibleKeys ? childrenByParentKey.get(reference.key) : undefined;
+  const visibleChildren = rawChildren?.filter((child) => allVisibleKeys!.has(child.key));
+
+  const row = (
+    <WorkspaceRow
+      reference={reference}
+      projectKey={projectKey}
+      isSelected={activeWorkspaceKey === reference.key}
+      indent={depth * 14}
+      draggable={depth === 0}
+      reorderContext={depth === 0 ? rootReorderContext : undefined}
+      isRenaming={renamingWorkspaceKey === reference.key}
+      onReorderWorkspace={onReorderWorkspace}
+    />
+  );
+
+  if (!visibleChildren?.length) return row;
+
   return (
     <View>
-      <WorkspaceRow
-        reference={reference}
-        projectKey={projectKey}
-        isSelected={activeWorkspaceKey === reference.key}
-        nowMs={nowMs}
-        indent={depth * 14}
-        draggable={depth === 0}
-        reorderContext={depth === 0 ? rootReorderContext : undefined}
-        isRenaming={renamingWorkspaceKey === reference.key}
-        onReorderWorkspace={onReorderWorkspace}
-      />
-      {children
-        ? children
-            .filter((child) => allVisibleKeys.has(child.key))
-            .map((child) => (
-              <WorkspaceTree
-                key={child.key}
-                reference={child}
-                projectKey={projectKey}
-                activeWorkspaceKey={activeWorkspaceKey}
-                renamingWorkspaceKey={renamingWorkspaceKey}
-                nowMs={nowMs}
-                allVisibleKeys={allVisibleKeys}
-                childrenByParentKey={childrenByParentKey}
-                depth={depth + 1}
-                onReorderWorkspace={onReorderWorkspace}
-              />
-            ))
-        : null}
+      {row}
+      {visibleChildren.map((child) => (
+        <WorkspaceTree
+          key={child.key}
+          reference={child}
+          projectKey={projectKey}
+          activeWorkspaceKey={activeWorkspaceKey}
+          renamingWorkspaceKey={renamingWorkspaceKey}
+          allVisibleKeys={allVisibleKeys}
+          childrenByParentKey={childrenByParentKey}
+          depth={depth + 1}
+          onReorderWorkspace={onReorderWorkspace}
+        />
+      ))}
     </View>
   );
 }
@@ -160,15 +161,7 @@ const ProjectHeader = memo(function ProjectHeader({
   const openMenuAt = (anchor: MenuAnchor) =>
     onOpenProjectMenu(projectRef, displayName, rootPath, anchor);
 
-  const callbacksRef = useRef({
-    openMenuAt,
-    onDragProjectChange,
-    onDragStart,
-    onReorderProject,
-    onDraggingChange,
-    onDropEdgeChange,
-  });
-  callbacksRef.current = {
+  const cb = {
     openMenuAt,
     onDragProjectChange,
     onDragStart,
@@ -176,6 +169,8 @@ const ProjectHeader = memo(function ProjectHeader({
     onDraggingChange,
     onDropEdgeChange,
   };
+  const callbacksRef = useRef(cb);
+  callbacksRef.current = cb;
 
   const enableDesktopHover = Platform.OS === "web" && !compact;
 
@@ -292,7 +287,6 @@ export interface ProjectSectionProps {
   workspaceOrder: readonly string[] | undefined;
   activeWorkspaceKey: string | null;
   renamingWorkspaceKey: string | null;
-  nowMs?: number;
   collapsed: boolean;
 }
 
@@ -306,7 +300,6 @@ export const ProjectSection = memo(function ProjectSection({
   workspaceOrder,
   activeWorkspaceKey,
   renamingWorkspaceKey,
-  nowMs,
   collapsed,
 }: ProjectSectionProps) {
   const {
@@ -319,7 +312,7 @@ export const ProjectSection = memo(function ProjectSection({
     onOpenProject,
     onReorderWorkspaces,
   } = useSidebarContext();
-  const project = useProject(projectRef, selectProjectHeader);
+  const project = useProject(projectRef, selectProjectHeader, shallowEqualRecord);
   const [isDragging, setIsDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
 
@@ -328,35 +321,34 @@ export const ProjectSection = memo(function ProjectSection({
     return sortByCustomOrder(workspaces, (ref) => ref.key, workspaceOrder);
   }, [sortWorkspacesBy, workspaceOrder, workspaces]);
 
-  const nestedData = useMemo(() => {
-    if (!nestChildWorkspaces) return null;
-    const visibleKeys = new Set(orderedWorkspaces.map((ref) => ref.key));
-    const childKeySet = new Set<string>();
+  const { roots, visibleKeys, reorderContext } = useMemo(() => {
+    if (!nestChildWorkspaces) {
+      return {
+        roots: orderedWorkspaces,
+        visibleKeys: null,
+        reorderContext:
+          sortWorkspacesBy === "custom"
+            ? { projectKey: projectRef.key, orderedKeys: orderedWorkspaces.map((ref) => ref.key) }
+            : undefined,
+      };
+    }
+    const keys = new Set(orderedWorkspaces.map((ref) => ref.key));
+    const childKeys = new Set<string>();
     for (const ref of orderedWorkspaces) {
       const children = childrenByParentKey.get(ref.key);
       if (!children) continue;
-      for (const child of children) {
-        if (visibleKeys.has(child.key)) childKeySet.add(child.key);
-      }
+      for (const child of children) if (keys.has(child.key)) childKeys.add(child.key);
     }
-    const roots = orderedWorkspaces.filter((ref) => !childKeySet.has(ref.key));
+    const nestedRoots = orderedWorkspaces.filter((ref) => !childKeys.has(ref.key));
     return {
-      visibleKeys,
-      roots,
-      rootReorderContext:
+      roots: nestedRoots,
+      visibleKeys: keys,
+      reorderContext:
         sortWorkspacesBy === "custom"
-          ? { projectKey: projectRef.key, orderedKeys: roots.map((ref) => ref.key) }
+          ? { projectKey: projectRef.key, orderedKeys: nestedRoots.map((ref) => ref.key) }
           : undefined,
     };
   }, [childrenByParentKey, nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy]);
-
-  const flatReorderContext = useMemo<WorkspaceReorderContext | undefined>(
-    () =>
-      sortWorkspacesBy === "custom" && !nestChildWorkspaces
-        ? { projectKey: projectRef.key, orderedKeys: orderedWorkspaces.map((ref) => ref.key) }
-        : undefined,
-    [nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy],
-  );
 
   const handleReorderWorkspace = useCallback(
     (draggedKey: string, targetKey: string, edge: DropEdge) => {
@@ -376,9 +368,7 @@ export const ProjectSection = memo(function ProjectSection({
   return (
     <View
       style={[
-        collapsed
-          ? staticStyles.blockCollapsed
-          : { paddingBottom: metrics.projectBlockPaddingBottom },
+        collapsed ? staticStyles.blockCollapsed : { paddingBottom: metrics.projectBlockPaddingBottom },
         isDragging ? staticStyles.blockDragging : null,
       ]}
     >
@@ -397,35 +387,20 @@ export const ProjectSection = memo(function ProjectSection({
 
       {!collapsed ? (
         <View>
-          {nestedData
-            ? nestedData.roots.map((workspaceRef) => (
-                <WorkspaceTree
-                  key={workspaceRef.key}
-                  reference={workspaceRef}
-                  projectKey={projectRef.key}
-                  activeWorkspaceKey={activeWorkspaceKey}
-                  renamingWorkspaceKey={renamingWorkspaceKey}
-                  nowMs={nowMs}
-                  allVisibleKeys={nestedData.visibleKeys}
-                  childrenByParentKey={childrenByParentKey}
-                  rootReorderContext={nestedData.rootReorderContext}
-                  depth={0}
-                  onReorderWorkspace={handleReorderWorkspace}
-                />
-              ))
-            : orderedWorkspaces.map((workspaceRef) => (
-                <WorkspaceRow
-                  key={workspaceRef.key}
-                  reference={workspaceRef}
-                  projectKey={projectRef.key}
-                  isSelected={activeWorkspaceKey === workspaceRef.key}
-                  nowMs={nowMs}
-                  draggable
-                  reorderContext={flatReorderContext}
-                  isRenaming={renamingWorkspaceKey === workspaceRef.key}
-                  onReorderWorkspace={handleReorderWorkspace}
-                />
-              ))}
+          {roots.map((workspaceRef) => (
+            <WorkspaceTree
+              key={workspaceRef.key}
+              reference={workspaceRef}
+              projectKey={projectRef.key}
+              activeWorkspaceKey={activeWorkspaceKey}
+              renamingWorkspaceKey={renamingWorkspaceKey}
+              allVisibleKeys={visibleKeys}
+              childrenByParentKey={childrenByParentKey}
+              rootReorderContext={reorderContext}
+              depth={0}
+              onReorderWorkspace={handleReorderWorkspace}
+            />
+          ))}
 
           <Pressable
             accessibilityRole="button"

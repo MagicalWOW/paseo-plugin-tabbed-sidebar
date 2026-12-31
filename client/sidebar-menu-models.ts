@@ -37,25 +37,16 @@ export type MenuEntry<ActionId extends string> =
 export type ProjectRootMenuEntry = MenuEntry<ProjectRootMenuAction>;
 export type WorkspaceRootMenuEntry = MenuEntry<WorkspaceRootMenuAction>;
 
-export interface ProjectMenuLabels {
-  newWorkspace: string;
-  copyPath: string;
-  archiveDone: string;
-  archiveDoneWithCount: (count: number) => string;
-  moveToTab: string;
-  moveUp: string;
-  moveDown: string;
-}
-
-const DEFAULT_PROJECT_MENU_LABELS: ProjectMenuLabels = {
+const DEFAULT_PROJECT_MENU_LABELS = {
   newWorkspace: "New workspace",
   copyPath: "Copy path",
   archiveDone: "Archive done workspaces",
-  archiveDoneWithCount: (count) => `Archive done workspaces (${count})`,
+  archiveDoneWithCount: (count: number) => `Archive done workspaces (${count})`,
   moveToTab: "Move to tab",
   moveUp: "Move up",
   moveDown: "Move down",
 };
+export type ProjectMenuLabels = typeof DEFAULT_PROJECT_MENU_LABELS;
 
 export interface MoveToTabDestination {
   tabId: string;
@@ -64,22 +55,7 @@ export interface MoveToTabDestination {
   disabled: boolean;
 }
 
-export interface WorkspaceMenuLabels {
-  copyPath: string;
-  copyBranch: string;
-  rename: string;
-  pin: string;
-  unpin: string;
-  labels: string;
-  moveUp: string;
-  moveDown: string;
-  archive: string;
-  confirmArchive: string;
-  confirmArchiveA11y: string;
-  archiving: string;
-}
-
-const DEFAULT_WORKSPACE_MENU_LABELS: WorkspaceMenuLabels = {
+const DEFAULT_WORKSPACE_MENU_LABELS = {
   copyPath: "Copy path",
   copyBranch: "Copy branch name",
   rename: "Rename",
@@ -93,9 +69,19 @@ const DEFAULT_WORKSPACE_MENU_LABELS: WorkspaceMenuLabels = {
   confirmArchiveA11y: "Confirm archive workspace",
   archiving: "Archiving…",
 };
+export type WorkspaceMenuLabels = typeof DEFAULT_WORKSPACE_MENU_LABELS;
 
 export interface WorkspaceArchiveOutcome {
   error?: string | null;
+}
+
+function menuItem<ActionId extends string>(
+  id: ActionId,
+  label: string,
+  icon: string,
+  extra?: Partial<Omit<Extract<MenuEntry<ActionId>, { kind: "item" }>, "kind" | "id" | "label" | "icon">>,
+): MenuEntry<ActionId> {
+  return { kind: "item", id, label, icon, ...extra };
 }
 
 export function buildProjectRootMenuItems(input: {
@@ -107,30 +93,22 @@ export function buildProjectRootMenuItems(input: {
   const { projectIndex, projectCount, doneWorkspaceCount = 0 } = input;
   const labels = { ...DEFAULT_PROJECT_MENU_LABELS, ...input.labels };
   const entries: ProjectRootMenuEntry[] = [
-    { kind: "item", id: "new-workspace", label: labels.newWorkspace, icon: "Plus" },
-    { kind: "item", id: "copy-path", label: labels.copyPath, icon: "Copy" },
-    {
-      kind: "item",
-      id: "archive-done",
-      label:
-        doneWorkspaceCount > 0 ? labels.archiveDoneWithCount(doneWorkspaceCount) : labels.archiveDone,
-      icon: "Archive",
-      disabled: doneWorkspaceCount <= 0,
-    },
+    menuItem("new-workspace", labels.newWorkspace, "Plus"),
+    menuItem("copy-path", labels.copyPath, "Copy"),
+    menuItem(
+      "archive-done",
+      doneWorkspaceCount > 0 ? labels.archiveDoneWithCount(doneWorkspaceCount) : labels.archiveDone,
+      "Archive",
+      { disabled: doneWorkspaceCount <= 0 },
+    ),
     { kind: "separator", id: "tab-actions" },
-    {
-      kind: "item",
-      id: "move-to-tab",
-      label: labels.moveToTab,
-      icon: "FolderInput",
-      trailingIcon: "ChevronRight",
-    },
+    menuItem("move-to-tab", labels.moveToTab, "FolderInput", { trailingIcon: "ChevronRight" }),
   ];
   if (projectIndex > 0 && projectIndex < projectCount) {
-    entries.push({ kind: "item", id: "move-up", label: labels.moveUp, icon: "ArrowUp" });
+    entries.push(menuItem("move-up", labels.moveUp, "ArrowUp"));
   }
   if (projectIndex >= 0 && projectIndex < projectCount - 1) {
-    entries.push({ kind: "item", id: "move-down", label: labels.moveDown, icon: "ArrowDown" });
+    entries.push(menuItem("move-down", labels.moveDown, "ArrowDown"));
   }
   return entries;
 }
@@ -140,11 +118,10 @@ export function buildMoveToTabItems(input: {
   currentTabId: string;
   unassignedLabel?: string;
 }): MoveToTabDestination[] {
-  const items = [
+  return [
     ...input.tabs.map((tab) => ({ tabId: tab.id, label: tab.name })),
     { tabId: UNASSIGNED_TAB_ID, label: input.unassignedLabel ?? "Unassigned" },
-  ];
-  return items.map(({ tabId, label }) => {
+  ].map(({ tabId, label }) => {
     const isCurrent = input.currentTabId === tabId;
     return { tabId, label, checked: isCurrent, disabled: isCurrent };
   });
@@ -160,49 +137,31 @@ export function buildWorkspaceRootMenuItems(input: {
   labels?: Partial<WorkspaceMenuLabels>;
 }): WorkspaceRootMenuEntry[] {
   const labels = { ...DEFAULT_WORKSPACE_MENU_LABELS, ...input.labels };
-  const entries: WorkspaceRootMenuEntry[] = [
-    { kind: "item", id: "copy-path", label: labels.copyPath, icon: "Copy" },
-  ];
-  if (input.branch) {
-    entries.push({ kind: "item", id: "copy-branch", label: labels.copyBranch, icon: "Copy" });
-  }
+  const entries: WorkspaceRootMenuEntry[] = [menuItem("copy-path", labels.copyPath, "Copy")];
+  if (input.branch) entries.push(menuItem("copy-branch", labels.copyBranch, "Copy"));
   entries.push(
-    { kind: "item", id: "rename", label: labels.rename, icon: "Pencil" },
-    {
-      kind: "item",
-      id: "toggle-pin",
-      label: input.isPinned ? labels.unpin : labels.pin,
-      icon: input.isPinned ? "PinOff" : "Pin",
-    },
-    { kind: "item", id: "labels", label: labels.labels, icon: "Tag", trailingIcon: "ChevronRight" },
+    menuItem("rename", labels.rename, "Pencil"),
+    menuItem("toggle-pin", input.isPinned ? labels.unpin : labels.pin, input.isPinned ? "PinOff" : "Pin"),
+    menuItem("labels", labels.labels, "Tag", { trailingIcon: "ChevronRight" }),
   );
 
   if (input.canMoveUp || input.canMoveDown) {
     entries.push({ kind: "separator", id: "reorder-section" });
-    if (input.canMoveUp) {
-      entries.push({ kind: "item", id: "move-up", label: labels.moveUp, icon: "ArrowUp" });
-    }
-    if (input.canMoveDown) {
-      entries.push({ kind: "item", id: "move-down", label: labels.moveDown, icon: "ArrowDown" });
-    }
+    if (input.canMoveUp) entries.push(menuItem("move-up", labels.moveUp, "ArrowUp"));
+    if (input.canMoveDown) entries.push(menuItem("move-down", labels.moveDown, "ArrowDown"));
   }
 
   entries.push(
     { kind: "separator", id: "archive-section" },
     input.confirmArchive
-      ? {
-          kind: "item",
-          id: "confirm-archive",
-          label: input.archiving ? labels.archiving : labels.confirmArchive,
-          icon: "Archive",
+      ? menuItem("confirm-archive", input.archiving ? labels.archiving : labels.confirmArchive, "Archive", {
           danger: true,
           dangerFilled: true,
           loading: Boolean(input.archiving),
           accessibilityLabel: labels.confirmArchiveA11y,
-        }
-      : { kind: "item", id: "archive", label: labels.archive, icon: "Archive" },
+        })
+      : menuItem("archive", labels.archive, "Archive"),
   );
-
   return entries;
 }
 

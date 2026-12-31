@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify release readiness and show Paseo directory submission steps.
+# Verify the checkout against the synced main branch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,23 +14,5 @@ case "$#:${1:-}" in
 esac
 
 npm_config_offline=true ./bin/check
-pkg="$(<package.json)"
-package="" version=""
-[[ "$pkg" =~ \"name\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && package="${BASH_REMATCH[1]}"
-[[ "$pkg" =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && version="${BASH_REMATCH[1]}"
-if [[ -z "$package" || -z "$version" ]]; then
-    meta="$(node -p 'const p = require("./package.json"); `${p.name}\t${p.version}`')"
-    IFS=$'\t' read -r package version <<<"$meta"
-fi
-echo "Verified $package@$version ($(git rev-parse --short HEAD))"
-if git show-ref --verify --quiet "refs/tags/v$version"; then
-    echo "Tag v$version exists. For the next release, run ./bin/release major, minor, patch or security."
-else
-    echo "To release this version, run ./bin/release $version from clean, pushed main."
-fi
-printf '%s\n' \
-    "A stable tag push triggers npm publishing, then GitHub Actions creates the GitHub Release." \
-    "After publication, verify a fresh install:" \
-    "  paseo plugin add npm:$package@$version" \
-    "For the first listing, submit npm:$package as Source at:" \
-    "  https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml"
+identity="$(node -p 'const { name, version } = require("./package.json"); `${name}@${version}`')"
+echo "Verified $identity ($(git rev-parse --short HEAD))"

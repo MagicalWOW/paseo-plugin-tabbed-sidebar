@@ -2,12 +2,12 @@ import { defineTranslations } from "@getpaseo/plugin/client";
 
 const en = {
   sidebarView: {
-    title: "Tabbed workspaces",
+    title: "Tabbed sidebar",
     description: "Organize projects across all connected hosts into custom tabs.",
   },
   settings: {
     screenTitle: "General",
-    sectionTitle: "Tabbed Workspaces",
+    sectionTitle: "Tabbed Sidebar",
     loading: "Loading settings…",
     loadError: "Could not load settings",
     retry: "Retry",
@@ -97,7 +97,7 @@ const en = {
     },
     noCustomTabs: {
       label: "No custom tabs yet",
-      hint: "Create a tab above or click + in the Tabbed workspaces sidebar.",
+      hint: "Create a tab above or click + in the Tabbed sidebar.",
     },
     assignedProjects_one: "{{count}} assigned project",
     assignedProjects_other: "{{count}} assigned projects",
@@ -115,7 +115,7 @@ const en = {
     selectTab: "Switch to workspace tab {{number}}",
     nextAttention: "Jump to next workspace needing attention",
     createTab: "Create new workspace tab",
-    toggleSidebar: "Toggle Tabbed workspaces sidebar",
+    toggleSidebar: "Toggle Tabbed sidebar",
   },
   sidebar: {
     loadingTabs: "Loading tabs…",
@@ -201,7 +201,6 @@ const en = {
     createTabButton: "Create tab",
     creating: "Creating…",
     manageTabTitle: 'Manage "{{name}}"',
-    manageTabFallbackTitle: "Manage tab",
     renameTabLabel: "Name",
     iconAndEmojiLabel: "Icon or emoji",
     emojiPlaceholder: "Custom emoji (optional)",
@@ -255,12 +254,12 @@ const en = {
 
 const zhCN = {
   sidebarView: {
-    title: "标签页工作区",
+    title: "标签页侧边栏",
     description: "将所有已连接主机上的项目整理到自定义标签页中。",
   },
   settings: {
     screenTitle: "通用",
-    sectionTitle: "标签页工作区",
+    sectionTitle: "标签页侧边栏",
     loading: "正在加载设置…",
     loadError: "无法加载设置",
     retry: "重试",
@@ -350,7 +349,7 @@ const zhCN = {
     },
     noCustomTabs: {
       label: "暂无自定义标签页",
-      hint: "在上方创建标签页，或在标签页工作区侧边栏中点击 +。",
+      hint: "在上方创建标签页，或在标签页侧边栏中点击 +。",
     },
     assignedProjects_other: "已分配 {{count}} 个项目",
     tabUp: "上移",
@@ -367,7 +366,7 @@ const zhCN = {
     selectTab: "切换到工作区标签页 {{number}}",
     nextAttention: "跳转到下一个需要关注的工作区",
     createTab: "新建工作区标签页",
-    toggleSidebar: "切换标签页工作区侧边栏",
+    toggleSidebar: "切换标签页侧边栏",
   },
   sidebar: {
     loadingTabs: "正在加载标签页…",
@@ -452,7 +451,6 @@ const zhCN = {
     createTabButton: "创建标签页",
     creating: "正在创建…",
     manageTabTitle: "管理“{{name}}”",
-    manageTabFallbackTitle: "管理标签页",
     renameTabLabel: "名称",
     iconAndEmojiLabel: "图标或表情",
     emojiPlaceholder: "自定义表情（可选）",
@@ -502,12 +500,12 @@ const zhCN = {
 
 const de = {
   sidebarView: {
-    title: "Tab-Workspaces",
+    title: "Tab-Seitenleiste",
     description: "Organisiere Projekte über alle verbundenen Hosts hinweg in eigenen Tabs.",
   },
   settings: {
     screenTitle: "Allgemein",
-    sectionTitle: "Tab-Workspaces",
+    sectionTitle: "Tab-Seitenleiste",
     loading: "Einstellungen werden geladen…",
     loadError: "Einstellungen konnten nicht geladen werden",
     retry: "Erneut versuchen",
@@ -615,7 +613,7 @@ const de = {
     selectTab: "Zu Workspace-Tab {{number}} wechseln",
     nextAttention: "Zum nächsten Workspace mit Handlungsbedarf springen",
     createTab: "Neuen Workspace-Tab erstellen",
-    toggleSidebar: "Tab-Workspaces-Seitenleiste umschalten",
+    toggleSidebar: "Tab-Seitenleiste umschalten",
   },
   sidebar: {
     loadingTabs: "Tabs werden geladen…",
@@ -703,7 +701,6 @@ const de = {
     createTabButton: "Tab erstellen",
     creating: "Wird erstellt…",
     manageTabTitle: '„{{name}}“ verwalten',
-    manageTabFallbackTitle: "Tab verwalten",
     renameTabLabel: "Name",
     iconAndEmojiLabel: "Symbol oder Emoji",
     emojiPlaceholder: "Eigenes Emoji (optional)",

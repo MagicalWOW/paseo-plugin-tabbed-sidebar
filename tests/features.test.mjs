@@ -8,14 +8,17 @@ import {
 } from "../client/sidebar-actions.ts";
 import {
   applyScopedProjectOrder,
+  compareAttentionWorkspaces,
   cycleVisibleTabId,
   getProjectReorderGroupKeys,
   getVisibleTabIds,
   groupProjectsByHost,
+  isArchivableDoneWorkspace,
   isStandaloneWorkspace,
   resolveWorkspaceLocation,
   selectArchivableDoneWorkspaces,
   selectNextAttentionWorkspace,
+  shallowEqualRecord,
   shouldAutoFollowWorkspace,
   shouldShowEmptyState,
 } from "../client/sidebar-helpers.ts";
@@ -435,6 +438,37 @@ describe("auto-follow hydration gate and empty-state visibility", () => {
       shouldShowEmptyState({ activeProjectCount: 2, showNoProjectSection: false, pinnedCount: 0 }),
       false,
     );
+  });
+
+  test("shallowEqualRecord compares flat selector objects with Object.is semantics and handles nulls and key mismatches", () => {
+    const base = { a: 1, b: "x", c: null, d: Number.NaN };
+    assert.equal(shallowEqualRecord(base, base), true);
+    assert.equal(shallowEqualRecord(base, { a: 1, b: "x", c: null, d: Number.NaN }), true);
+    assert.equal(shallowEqualRecord(null, null), true);
+    assert.equal(shallowEqualRecord(base, null), false);
+    assert.equal(shallowEqualRecord(null, base), false);
+    assert.equal(shallowEqualRecord(base, { a: 2, b: "x", c: null, d: Number.NaN }), false);
+    assert.equal(shallowEqualRecord(base, { a: 1, b: "x", c: null }), false);
+    assert.equal(shallowEqualRecord({ a: 1 }, { a: 1, b: undefined }), false);
+    assert.equal(shallowEqualRecord({ z: +0 }, { z: -0 }), false);
+  });
+
+  test("isArchivableDoneWorkspace and compareAttentionWorkspaces match bulk-archive and attention ordering semantics", () => {
+    const p1 = makeRef("project", "host-a", "p1");
+    const done = makeWorkspaceCandidate({ id: "w1", project: p1, indicator: "done" });
+    assert.equal(
+      isArchivableDoneWorkspace(done, { projectKey: p1.key, activeWorkspaceKey: null, showBackgroundWorkspaces: false }),
+      true,
+    );
+    assert.equal(
+      isArchivableDoneWorkspace(done, { projectKey: p1.key, activeWorkspaceKey: done.ref.key, showBackgroundWorkspaces: false }),
+      false,
+    );
+
+    const failed = makeWorkspaceCandidate({ id: "a", indicator: "failed", lastPromptAt: "2026-12-27T08:00:00Z" });
+    const needsInput = makeWorkspaceCandidate({ id: "b", indicator: "needs_input", lastPromptAt: "2026-12-27T10:00:00Z" });
+    assert.ok(compareAttentionWorkspaces(failed, needsInput) < 0);
+    assert.ok(compareAttentionWorkspaces(needsInput, failed) > 0);
   });
 });
 

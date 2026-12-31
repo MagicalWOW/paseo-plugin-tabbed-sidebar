@@ -14,9 +14,9 @@ export interface ArchivableWorkspaceCandidate {
   readonly background: boolean;
   readonly pinnedAt: string | null;
   readonly indicator: WorkspaceIndicator;
-  readonly title: string | null;
-  readonly name: string;
-  readonly branch: string | null;
+  readonly title?: string | null;
+  readonly name?: string;
+  readonly branch?: string | null;
 }
 
 export interface AttentionWorkspaceCandidate {
@@ -59,6 +59,24 @@ export function resolveWorkspaceLocation(
   };
 }
 
+export function isArchivableDoneWorkspace(
+  item: ArchivableWorkspaceCandidate,
+  options: {
+    projectKey: string;
+    activeWorkspaceKey: string | null;
+    showBackgroundWorkspaces: boolean;
+  },
+): boolean {
+  return (
+    item.project?.key === options.projectKey &&
+    !item.archivingAt &&
+    (options.showBackgroundWorkspaces || !item.background) &&
+    item.indicator === "done" &&
+    !item.pinnedAt &&
+    item.ref.key !== options.activeWorkspaceKey
+  );
+}
+
 export function selectArchivableDoneWorkspaces<T extends ArchivableWorkspaceCandidate>(
   workspaces: readonly T[],
   options: {
@@ -67,16 +85,20 @@ export function selectArchivableDoneWorkspaces<T extends ArchivableWorkspaceCand
     showBackgroundWorkspaces: boolean;
   },
 ): T[] {
-  const { projectKey, activeWorkspaceKey, showBackgroundWorkspaces } = options;
-  return workspaces.filter(
-    (item) =>
-      item.project?.key === projectKey &&
-      !item.archivingAt &&
-      (showBackgroundWorkspaces || !item.background) &&
-      item.indicator === "done" &&
-      !item.pinnedAt &&
-      (!activeWorkspaceKey || item.ref.key !== activeWorkspaceKey),
-  );
+  return workspaces.filter((item) => isArchivableDoneWorkspace(item, options));
+}
+
+export function compareAttentionWorkspaces(
+  a: Pick<AttentionWorkspaceCandidate, "indicator" | "lastPromptAt" | "createdAt" | "ref">,
+  b: Pick<AttentionWorkspaceCandidate, "indicator" | "lastPromptAt" | "createdAt" | "ref">,
+): number {
+  const priorityDiff =
+    (ATTENTION_PRIORITY[b.indicator] ?? 0) - (ATTENTION_PRIORITY[a.indicator] ?? 0);
+  if (priorityDiff !== 0) return priorityDiff;
+  const aTime = a.lastPromptAt ?? a.createdAt ?? "";
+  const bTime = b.lastPromptAt ?? b.createdAt ?? "";
+  if (aTime !== bTime) return aTime < bTime ? 1 : -1;
+  return a.ref.key.localeCompare(b.ref.key);
 }
 
 export function selectNextAttentionWorkspace<T extends AttentionWorkspaceCandidate>(
@@ -86,28 +108,19 @@ export function selectNextAttentionWorkspace<T extends AttentionWorkspaceCandida
     showBackgroundWorkspaces: boolean;
   },
 ): T | null {
-  const { activeWorkspaceKey, showBackgroundWorkspaces } = options;
-  const candidates = workspaces.filter(
-    (item) =>
-      !item.archivingAt &&
-      (showBackgroundWorkspaces || !item.background) &&
-      (ATTENTION_PRIORITY[item.indicator] ?? 0) > 0,
-  );
+  const candidates = workspaces
+    .filter(
+      (item) =>
+        !item.archivingAt &&
+        (options.showBackgroundWorkspaces || !item.background) &&
+        Boolean(ATTENTION_PRIORITY[item.indicator]),
+    )
+    .sort(compareAttentionWorkspaces);
   if (candidates.length === 0) return null;
 
-  candidates.sort((a, b) => {
-    const priorityDiff =
-      (ATTENTION_PRIORITY[b.indicator] ?? 0) - (ATTENTION_PRIORITY[a.indicator] ?? 0);
-    if (priorityDiff !== 0) return priorityDiff;
-    const aTime = a.lastPromptAt ?? a.createdAt ?? "";
-    const bTime = b.lastPromptAt ?? b.createdAt ?? "";
-    if (aTime !== bTime) return aTime < bTime ? 1 : -1;
-    return a.ref.key.localeCompare(b.ref.key);
-  });
-
-  if (activeWorkspaceKey && candidates.length > 1) {
-    const currentIndex = candidates.findIndex((item) => item.ref.key === activeWorkspaceKey);
-    if (currentIndex !== -1) return candidates[(currentIndex + 1) % candidates.length] ?? null;
+  if (options.activeWorkspaceKey && candidates.length > 1) {
+    const idx = candidates.findIndex((item) => item.ref.key === options.activeWorkspaceKey);
+    if (idx !== -1) return candidates[(idx + 1) % candidates.length] ?? null;
   }
   return candidates[0] ?? null;
 }
@@ -126,9 +139,10 @@ export function cycleVisibleTabId(
   delta: -1 | 1,
 ): string | null {
   if (visibleTabIds.length === 0) return null;
-  const currentIndex = visibleTabIds.indexOf(activeTabId);
-  if (currentIndex === -1) return visibleTabIds[0] ?? null;
-  return visibleTabIds[(currentIndex + delta + visibleTabIds.length) % visibleTabIds.length] ?? null;
+  const idx = visibleTabIds.indexOf(activeTabId);
+  return idx === -1
+    ? (visibleTabIds[0] ?? null)
+    : (visibleTabIds[(idx + delta + visibleTabIds.length) % visibleTabIds.length] ?? null);
 }
 
 export function groupProjectsByHost(
@@ -142,13 +156,11 @@ export function groupProjectsByHost(
     if (list) list.push(project);
     else byHost.set(project.hostId, [project]);
   }
-
   const groups = Array.from(byHost.entries(), ([hostId, list]) => ({
     hostId,
     label: hostLabels.get(hostId) || hostId,
     projects: list,
   }));
-
   return sortByCustomOrder(groups, (group) => group.hostId, hostOrder, (a, b) =>
     a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
   );
@@ -162,11 +174,14 @@ export function shouldAutoFollowWorkspace(input: {
   lastFollowedWorkspaceKey: string | null;
   hasLocation: boolean;
 }): boolean {
-  if (input.hostSettingsStatus !== "ready") return false;
-  if (input.deviceSettingsStatus === "loading") return false;
-  if (!input.followActiveWorkspace) return false;
-  if (!input.activeWorkspaceKey || !input.hasLocation) return false;
-  return input.lastFollowedWorkspaceKey !== input.activeWorkspaceKey;
+  return (
+    input.hostSettingsStatus === "ready" &&
+    input.deviceSettingsStatus !== "loading" &&
+    input.followActiveWorkspace &&
+    Boolean(input.activeWorkspaceKey) &&
+    input.hasLocation &&
+    input.lastFollowedWorkspaceKey !== input.activeWorkspaceKey
+  );
 }
 
 export function getProjectReorderGroupKeys(options: {
@@ -174,13 +189,11 @@ export function getProjectReorderGroupKeys(options: {
   activeProjects: readonly ProjectRef[];
   groupedProjects: readonly { hostId: string; projects: readonly ProjectRef[] }[] | null;
 }): string[] {
-  if (options.groupedProjects) {
-    const group = options.groupedProjects.find((g) =>
-      g.projects.some((p) => p.key === options.projectKey),
-    );
-    return group ? group.projects.map((p) => p.key) : [];
-  }
-  return options.activeProjects.map((p) => p.key);
+  const list = options.groupedProjects
+    ? (options.groupedProjects.find((g) => g.projects.some((p) => p.key === options.projectKey))
+        ?.projects ?? [])
+    : options.activeProjects;
+  return list.map((p) => p.key);
 }
 
 export function applyScopedProjectOrder(options: {
@@ -204,4 +217,20 @@ export function shouldShowEmptyState(input: {
   pinnedCount: number;
 }): boolean {
   return input.activeProjectCount === 0 && !input.showNoProjectSection && input.pinnedCount === 0;
+}
+
+export function shallowEqualRecord<T extends Record<string, unknown>>(
+  left: T | null,
+  right: T | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  let leftKeys = 0;
+  for (const key in left) {
+    leftKeys += 1;
+    if (!(key in right) || !Object.is(left[key], right[key])) return false;
+  }
+  let rightKeys = 0;
+  for (const _ in right) rightKeys += 1;
+  return leftKeys === rightKeys;
 }

@@ -31,6 +31,7 @@ import {
 } from "./sidebar-menu-models";
 import {
   handleEnterKey,
+  shallowEqualRecord,
   useArchivableDoneWorkspaces,
   useSidebarContext,
   type WorkspaceReorderContext,
@@ -77,12 +78,13 @@ function copyWithToast(
   toast: ReturnType<typeof useToast>,
   onSuccess: () => void,
 ) {
-  void copyText(text)
-    .then(() => {
+  void copyText(text).then(
+    () => {
       toast.show(successMessage, { variant: "success" });
       onSuccess();
-    })
-    .catch((error) => toast.error(formatError(error)));
+    },
+    (error) => toast.error(formatError(error)),
+  );
 }
 
 export function ProjectContextMenu({
@@ -153,25 +155,18 @@ export function ProjectContextMenu({
   );
 
   function handleAction(action: ProjectRootMenuAction) {
-    switch (action) {
-      case "new-workspace":
-        onClose();
-        onNewWorkspace(target.ref);
-        break;
-      case "copy-path":
-        copyWithToast(target.path, t("menus.projectPathCopied"), toast, onClose);
-        break;
-      case "archive-done":
-        onClose();
-        onOpenArchiveDone({ ref: target.ref, name: target.name });
-        break;
-      case "move-to-tab":
-        setPage("move-tab");
-        break;
-      case "move-up":
-      case "move-down":
-        void onMovePosition(target.ref.key, action === "move-up" ? -1 : 1);
-        break;
+    if (action === "new-workspace") {
+      onClose();
+      onNewWorkspace(target.ref);
+    } else if (action === "copy-path") {
+      copyWithToast(target.path, t("menus.projectPathCopied"), toast, onClose);
+    } else if (action === "archive-done") {
+      onClose();
+      onOpenArchiveDone({ ref: target.ref, name: target.name });
+    } else if (action === "move-to-tab") {
+      setPage("move-tab");
+    } else {
+      void onMovePosition(target.ref.key, action === "move-up" ? -1 : 1);
     }
   }
 
@@ -329,9 +324,8 @@ export function WorkspaceContextMenu({
   ) => Promise<void>;
 }) {
   const { t } = useSidebarContext();
-  const reference = target.ref;
-  const reorderContext = target.reorderContext;
-  const workspace = useWorkspace(reference, selectWorkspaceMenu);
+  const { ref: reference, reorderContext } = target;
+  const workspace = useWorkspace(reference, selectWorkspaceMenu, shallowEqualRecord);
   const paseo = usePaseo();
   const toast = useToast();
   const [page, setPage] = useState<"root" | "labels">("root");
@@ -353,9 +347,7 @@ export function WorkspaceContextMenu({
   const pinMutation = useMutation({
     mutationFn: (pinned: boolean) => paseo.workspaces.ref(reference).setPinned(pinned),
     onSuccess: (_, pinned) => {
-      toast.show(pinned ? t("menus.workspacePinned") : t("menus.workspaceUnpinned"), {
-        variant: "success",
-      });
+      toast.show(t(pinned ? "menus.workspacePinned" : "menus.workspaceUnpinned"), { variant: "success" });
       onClose();
     },
     onError,
@@ -366,10 +358,7 @@ export function WorkspaceContextMenu({
       paseo.workspaces.ref(reference).setLabel(label, { assigned }),
     onSuccess: (_, { label, assigned }) => {
       if (assigned) setNewLabelDraft("");
-      toast.show(
-        assigned ? t("menus.addedLabel", { label }) : t("menus.removedLabel", { label }),
-        { variant: "success" },
-      );
+      toast.show(t(assigned ? "menus.addedLabel" : "menus.removedLabel", { label }), { variant: "success" });
     },
     onError,
   });
@@ -399,9 +388,7 @@ export function WorkspaceContextMenu({
         confirmArchive,
         archiving: archiveMutation.isPending,
         canMoveUp: Boolean(liveOrderedKeys && workspaceIndex > 0),
-        canMoveDown: Boolean(
-          liveOrderedKeys && workspaceIndex >= 0 && workspaceIndex < liveOrderedKeys.length - 1,
-        ),
+        canMoveDown: Boolean(liveOrderedKeys && workspaceIndex >= 0 && workspaceIndex < liveOrderedKeys.length - 1),
         labels: {
           copyPath: t("menus.copyPath"),
           copyBranch: t("menus.copyBranch"),
@@ -431,41 +418,19 @@ export function WorkspaceContextMenu({
 
   function handleAction(action: WorkspaceRootMenuAction) {
     if (!workspace) return;
-    switch (action) {
-      case "copy-path":
-        copyWithToast(workspace.directory, t("menus.workspacePathCopied"), toast, onClose);
-        break;
-      case "copy-branch":
-        if (workspace.branch) copyWithToast(workspace.branch, t("menus.branchCopied"), toast, onClose);
-        break;
-      case "rename":
-        onClose();
-        onStartRename(reference);
-        break;
-      case "toggle-pin":
-        pinMutation.mutate(!isPinned);
-        break;
-      case "labels":
-        setPage("labels");
-        break;
-      case "move-up":
-      case "move-down":
-        if (reorderContext && liveOrderedKeys) {
-          void onMoveWorkspacePosition(
-            reorderContext.projectKey,
-            reference.key,
-            liveOrderedKeys,
-            action === "move-up" ? -1 : 1,
-          );
-        }
-        break;
-      case "archive":
-        setConfirmArchive(true);
-        break;
-      case "confirm-archive":
-        archiveMutation.mutate();
-        break;
-    }
+    if (action === "copy-path") copyWithToast(workspace.directory, t("menus.workspacePathCopied"), toast, onClose);
+    else if (action === "copy-branch" && workspace.branch) copyWithToast(workspace.branch, t("menus.branchCopied"), toast, onClose);
+    else if (action === "rename") {
+      onClose();
+      onStartRename(reference);
+    } else if (action === "toggle-pin") pinMutation.mutate(!isPinned);
+    else if (action === "labels") setPage("labels");
+    else if (action === "move-up" || action === "move-down") {
+      if (reorderContext && liveOrderedKeys) {
+        void onMoveWorkspacePosition(reorderContext.projectKey, reference.key, liveOrderedKeys, action === "move-up" ? -1 : 1);
+      }
+    } else if (action === "archive") setConfirmArchive(true);
+    else if (action === "confirm-archive") archiveMutation.mutate();
   }
 
   return (

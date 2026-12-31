@@ -17,22 +17,22 @@ import {
   setProjectOrderForTab,
   setWorkspaceOrderForProject,
   sortByCustomOrder,
-  tabbedWorkspacesDeviceState,
-  tabbedWorkspacesDeviceStateSchema,
-  tabbedWorkspacesSettings,
-  tabbedWorkspacesSettingsSchema,
+  tabbedSidebarDeviceState,
+  tabbedSidebarDeviceStateSchema,
+  tabbedSidebarSettings,
+  tabbedSidebarSettingsSchema,
   truncateCodeUnitsSafely,
   updateWorkspaceTab,
   workspaceTabSchema,
 } from "../shared/settings.ts";
 
 function makeSettings(overrides = {}) {
-  return tabbedWorkspacesSettingsSchema.parse(overrides);
+  return tabbedSidebarSettingsSchema.parse(overrides);
 }
 
 describe("schemas and defaults", () => {
-  test("tabbedWorkspacesSettingsSchema applies expected defaults without remoteSshHosts", () => {
-    const parsed = tabbedWorkspacesSettingsSchema.parse({});
+  test("tabbedSidebarSettingsSchema applies expected defaults without remoteSshHosts", () => {
+    const parsed = tabbedSidebarSettingsSchema.parse({});
     assert.deepEqual(parsed, {
       tabs: [],
       assignments: {},
@@ -57,23 +57,23 @@ describe("schemas and defaults", () => {
     assert.equal("remoteSshHosts" in parsed, false);
   });
 
-  test("tabbedWorkspacesDeviceStateSchema applies exact defaults", () => {
-    assert.deepEqual(tabbedWorkspacesDeviceStateSchema.parse({}), {
+  test("tabbedSidebarDeviceStateSchema applies exact defaults", () => {
+    assert.deepEqual(tabbedSidebarDeviceStateSchema.parse({}), {
       activeTabId: UNASSIGNED_TAB_ID,
       collapsedProjects: [],
     });
   });
 
   test("defineSettings descriptors preserve metadata, versions, and schemas", () => {
-    assert.equal(tabbedWorkspacesSettings.id, "tabbed-workspaces");
-    assert.equal(tabbedWorkspacesSettings.scope, "host");
-    assert.equal(tabbedWorkspacesSettings.version, 1);
-    assert.equal(tabbedWorkspacesSettings.schema, tabbedWorkspacesSettingsSchema);
+    assert.equal(tabbedSidebarSettings.id, "tabbed-sidebar");
+    assert.equal(tabbedSidebarSettings.scope, "host");
+    assert.equal(tabbedSidebarSettings.version, 1);
+    assert.equal(tabbedSidebarSettings.schema, tabbedSidebarSettingsSchema);
 
-    assert.equal(tabbedWorkspacesDeviceState.id, "tabbed-workspaces-ui");
-    assert.equal(tabbedWorkspacesDeviceState.scope, "device");
-    assert.equal(tabbedWorkspacesDeviceState.version, 1);
-    assert.equal(tabbedWorkspacesDeviceState.schema, tabbedWorkspacesDeviceStateSchema);
+    assert.equal(tabbedSidebarDeviceState.id, "tabbed-sidebar-ui");
+    assert.equal(tabbedSidebarDeviceState.scope, "device");
+    assert.equal(tabbedSidebarDeviceState.version, 1);
+    assert.equal(tabbedSidebarDeviceState.schema, tabbedSidebarDeviceStateSchema);
   });
 
   test("workspaceTabSchema and settings validate appearance, host badge, and density enums", () => {
@@ -103,15 +103,15 @@ describe("schemas and defaults", () => {
       false,
     );
     assert.equal(
-      tabbedWorkspacesSettingsSchema.safeParse({ sortWorkspacesBy: "oldest" }).success,
+      tabbedSidebarSettingsSchema.safeParse({ sortWorkspacesBy: "oldest" }).success,
       false,
     );
     assert.equal(
-      tabbedWorkspacesSettingsSchema.safeParse({ showHostBadge: "sometimes" }).success,
+      tabbedSidebarSettingsSchema.safeParse({ showHostBadge: "sometimes" }).success,
       false,
     );
     assert.equal(
-      tabbedWorkspacesSettingsSchema.safeParse({ density: "spacious" }).success,
+      tabbedSidebarSettingsSchema.safeParse({ density: "spacious" }).success,
       false,
     );
   });
@@ -170,7 +170,7 @@ describe("settings upgrade regressions", () => {
       unknownFlag: true,
     };
 
-    const result = tabbedWorkspacesSettings.schema.safeParse(legacyPayload);
+    const result = tabbedSidebarSettings.schema.safeParse(legacyPayload);
     assert.equal(result.success, true);
     assert.deepEqual(result.data, fullHostState);
     assert.equal("remoteSshHosts" in result.data, false);
@@ -198,7 +198,7 @@ describe("settings upgrade regressions", () => {
     ];
 
     for (const variant of malformedVariants) {
-      const result = tabbedWorkspacesSettings.schema.safeParse({
+      const result = tabbedSidebarSettings.schema.safeParse({
         ...fullHostState,
         ...variant,
         extraObsoleteField: { anything: [1, 2, 3] },
@@ -218,7 +218,7 @@ describe("settings upgrade regressions", () => {
       remoteSshHosts: { "host-a": "remote-a" },
     };
 
-    const result = tabbedWorkspacesSettings.schema.safeParse(partialLegacy);
+    const result = tabbedSidebarSettings.schema.safeParse(partialLegacy);
     assert.equal(result.success, true);
     assert.deepEqual(result.data, {
       tabs: [{ id: "work", name: "Work" }],
@@ -264,7 +264,7 @@ describe("settings upgrade regressions", () => {
       showTabActivityDots: false,
     };
 
-    const result = tabbedWorkspacesSettings.schema.safeParse(v1Payload);
+    const result = tabbedSidebarSettings.schema.safeParse(v1Payload);
     assert.equal(result.success, true);
     assert.deepEqual(result.data, {
       ...v1Payload,
@@ -285,7 +285,7 @@ describe("settings upgrade regressions", () => {
       legacyExtra: "drop-me",
     };
 
-    const initial = tabbedWorkspacesSettings.schema.safeParse(legacyPayload);
+    const initial = tabbedSidebarSettings.schema.safeParse(legacyPayload);
     assert.equal(initial.success, true);
 
     const added = addWorkspaceTab(initial.data, "Docs", { icon: "BookOpen", color: "teal" });
@@ -297,9 +297,9 @@ describe("settings upgrade regressions", () => {
     mutated = setWorkspaceOrderForProject(mutated, "host-a:p1", ["host-a:w1", "host-a:w2"]);
     mutated = deleteWorkspaceTab(mutated, "infra");
 
-    const saved = await tabbedWorkspacesSettings.schema.parseAsync(mutated);
+    const saved = await tabbedSidebarSettings.schema.parseAsync(mutated);
     const jsonRoundTrip = JSON.parse(JSON.stringify(saved));
-    const reparsed = tabbedWorkspacesSettings.schema.safeParse(jsonRoundTrip);
+    const reparsed = tabbedSidebarSettings.schema.safeParse(jsonRoundTrip);
 
     assert.equal(reparsed.success, true);
     assert.deepEqual(reparsed.data, saved);
@@ -332,7 +332,7 @@ describe("settings upgrade regressions", () => {
       legacyExtra: 123,
     };
 
-    const initial = tabbedWorkspacesDeviceState.schema.safeParse(legacyDevice);
+    const initial = tabbedSidebarDeviceState.schema.safeParse(legacyDevice);
     assert.equal(initial.success, true);
     assert.deepEqual(initial.data, {
       activeTabId: "work",
@@ -344,9 +344,9 @@ describe("settings upgrade regressions", () => {
       activeTabId: "oss",
       collapsedProjects: ["host-b:p1", "host-a:p2"],
     };
-    const saved = await tabbedWorkspacesDeviceState.schema.parseAsync(mutated);
+    const saved = await tabbedSidebarDeviceState.schema.parseAsync(mutated);
     const jsonRoundTrip = JSON.parse(JSON.stringify(saved));
-    const reparsed = tabbedWorkspacesDeviceState.schema.safeParse(jsonRoundTrip);
+    const reparsed = tabbedSidebarDeviceState.schema.safeParse(jsonRoundTrip);
 
     assert.equal(reparsed.success, true);
     assert.deepEqual(reparsed.data, mutated);

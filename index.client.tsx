@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { TabbedWorkspacesSettingsScreen } from "./client/settings-screen";
+import { TabbedSidebarSettingsScreen } from "./client/settings-screen";
 import {
   ACTION_IDS,
   clearPendingSidebarAction,
@@ -76,7 +76,7 @@ export default function contribute(client: PluginClientContext) {
       id: "general",
       title: messages.message("settings.screenTitle"),
       icon: "FolderKanban",
-      Component: TabbedWorkspacesSettingsScreen,
+      Component: TabbedSidebarSettingsScreen,
     }),
     ...actions.flatMap(({ id, title, icon, combo, keywords, run }) => [
       client.addAction({ id, title, icon, context: "global", run }),

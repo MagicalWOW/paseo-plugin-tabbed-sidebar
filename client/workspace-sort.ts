@@ -1,5 +1,5 @@
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
-import type { TabbedWorkspacesSettings } from "../shared/settings";
+import type { TabbedSidebarSettings } from "../shared/settings";
 
 export type SortableWorkspace = Pick<
   PluginWorkspaceSnapshot,
@@ -11,7 +11,7 @@ const NAME_COLLATOR = new Intl.Collator();
 export function compareWorkspaces(
   a: SortableWorkspace,
   b: SortableWorkspace,
-  sortBy: TabbedWorkspacesSettings["sortWorkspacesBy"],
+  sortBy: TabbedSidebarSettings["sortWorkspacesBy"],
 ): number {
   const pinnedDiff = (b.pinnedAt ? 1 : 0) - (a.pinnedAt ? 1 : 0);
   if (pinnedDiff !== 0) return pinnedDiff;
