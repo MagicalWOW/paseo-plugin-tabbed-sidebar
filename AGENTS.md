@@ -19,9 +19,9 @@ Tabbed Workspaces is an MIT-licensed Paseo plugin distributed via npm and GitHub
 ## Distribution and license
 
 - Licensed under MIT (`LICENSE`, `"license": "MIT"` in `package.json`).
-- Publish `@magicalwow/paseo-tabbed-workspaces` publicly on npm. Keep the Git installation available.
-- Configure the GitHub `npm-release` environment to allow only `v*` tags, with no required reviewers or manual approvals. On npm, authorize `MagicalWOW/paseo-plugin-tabbed-sidebar`, workflow `release.yml`, environment `npm-release` as the trusted publisher. Never store npm tokens.
-- Pushing a stable `vX.Y.Z` tag triggers the release workflow. It verifies the package name and version at the tagged commit, publishes to npm with OIDC and provenance, then creates a GitHub Release with generated notes if missing.
+- Publish `@presswow/paseo-tabbed-workspaces` publicly on npm. Keep the Git installation available.
+- Configure the GitHub `npm-release` environment to allow only `v*` tags, with no required reviewers or manual approvals. On npm, authorize `PressWOW/paseo-plugin-tabbed-sidebar`, workflow `release.yml`, environment `npm-release` as the trusted publisher. Never store npm tokens.
+- Pushing a stable `vX.Y.Z` tag triggers the release workflow. It verifies the package name and version at the tagged commit, publishes to npm with OIDC and provenance, then creates a missing GitHub Release with a user summary, versioned npm link, and generated changelog.
 
 ## Paseo plugin runtime boundaries
 
@@ -46,7 +46,7 @@ Scripts in `bin/` (portable across Linux and macOS):
 - `./bin/check` - checks shell and Node syntax, `CLAUDE.md` symlink, `LICENSE`, JSON files, `npm run audit` (including public-SDK-only, settings-only server, and no-RPC-bridge rules), `npm run typecheck`, `npm run test`, and the offline packaged file list against `package.json` `files`. Stamps the checked `HEAD` commit on a clean working tree so `.githooks/pre-push` allows the push.
 - `./bin/dev [--dry-run] [--status] [--logs] [--id <id>] [--host <url>]` - ensures dependencies are installed, typechecks, and installs or reloads this checkout in Paseo. Refuses to overwrite an installation from a different directory so saved settings stay safe.
 - `./bin/deploy [--dry-run]` - verifies clean, pushed `main`, runs checks and prints install and directory submission instructions. Dry runs skip branch and remote checks.
-- `./bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>` - run on clean, pushed `main` with dependencies cached. Security bumps the patch version. Use `./bin/release 1.0.0` for the first release if already at that version. The script commits any version bump, checks the commit offline, and pushes `main` and its annotated tag atomically. It exits after the push. GitHub Actions handles both publishing steps automatically. No local `gh` installation is needed. Dry runs preview the version and check the current checkout offline.
+- `./bin/release [--dry-run] <major|minor|patch|security|X.Y.Z>` - run on clean, pushed `main` with dependencies cached. Security bumps the patch version. The script commits any version bump, checks the commit offline, and pushes `main` and its annotated tag atomically. It exits after the push. GitHub Actions handles both publishing steps automatically. No local `gh` installation is needed. Dry runs preview the version and check the current checkout offline.
 - `./bin/merge [<branch>]` - merges a branch into `main` locally under a portable lock (`flock` when available, atomic `mkdir` fallback on macOS), runs `./bin/check` on the merged `main`, pushes `origin main`, and deletes the merged branch.
 
 Hooks in `.githooks/`:
@@ -59,5 +59,5 @@ Hooks in `.githooks/`:
 - Keep `OVERVIEW.md` (and any `OVERVIEW.<locale>.md` translations) in plain factual sentence case with no em dashes and no installation commands (`paseo plugin add`, `npm install`, or `npm i`).
 - Declare local PNG `icon` and `media` assets (PNG, JPG, JPEG, WebP, GIF, MP4, or WebM; no SVG) inside `paseo-plugin.json` and keep their directory listed in `package.json` `files`.
 - Keep the same single-sentence description in both manifests. Omit funding links.
-- After verifying the npm install, [submit to the directory](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) with source `npm:@magicalwow/paseo-tabbed-workspaces` so the directory can track new versions.
+- After verifying the npm install, [submit to the directory](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) with source `npm:@presswow/paseo-tabbed-workspaces` so the directory can track new versions.
 - Keep all Paseo host libraries and type-only packages in `devDependencies`, with zero runtime `dependencies` in `package.json`.

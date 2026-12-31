@@ -1,5 +1,5 @@
 {
-  "name": "@magicalwow/paseo-tabbed-workspaces",
+  "name": "@presswow/paseo-tabbed-workspaces",
   "version": "1.0.0",
   "license": "MIT",
   "author": "Stefanie Hetjens",
@@ -11,13 +11,13 @@
     "workspaces",
     "tabs"
   ],
-  "homepage": "https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar#readme",
+  "homepage": "https://github.com/PressWOW/paseo-plugin-tabbed-sidebar#readme",
   "bugs": {
-    "url": "https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar/issues"
+    "url": "https://github.com/PressWOW/paseo-plugin-tabbed-sidebar/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MagicalWOW/paseo-plugin-tabbed-sidebar.git"
+    "url": "git+https://github.com/PressWOW/paseo-plugin-tabbed-sidebar.git"
   },
   "publishConfig": {
     "access": "public"
