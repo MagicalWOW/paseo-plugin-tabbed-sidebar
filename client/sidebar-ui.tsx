@@ -1,6 +1,7 @@
 import {
   type PluginSidebarViewProps,
   type ProjectRef,
+  type SettingsState,
   useTranslation,
   useWorkspaces,
   type WorkspaceRef,
@@ -9,11 +10,14 @@ import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
+import type { ZodType, output as ZodOutput } from "zod";
 import {
   type GestureResponderEvent,
   Platform,
@@ -40,7 +44,7 @@ export interface WorkspaceReorderContext {
 function useSidebarTranslation() {
   return useTranslation(messages).t;
 }
-export type SidebarT = ReturnType<typeof useSidebarTranslation>;
+type SidebarT = ReturnType<typeof useSidebarTranslation>;
 
 export { shallowEqualRecord };
 
@@ -74,6 +78,33 @@ export function useMinuteNow(): number {
   );
 }
 
+export function useAsyncAction<Tag extends string = "busy">(onError?: (error: unknown) => void) {
+  const [active, setActive] = useState<Tag | null>(null);
+  const ref = useRef({ locked: false, onError });
+  ref.current.onError = onError;
+
+  const run = useCallback(
+    <T,>(action: () => Promise<T>, tag: Tag = "busy" as Tag): Promise<T | undefined> => {
+      if (ref.current.locked) return Promise.resolve(undefined);
+      ref.current.locked = true;
+      setActive(tag);
+      return Promise.resolve()
+        .then(action)
+        .catch((error) => {
+          ref.current.onError?.(error);
+          return undefined;
+        })
+        .finally(() => {
+          ref.current.locked = false;
+          setActive(null);
+        });
+    },
+    [],
+  );
+
+  return { busy: active !== null, active, run };
+}
+
 export function createSidebarTextStyles(
   theme: PluginSidebarViewProps["theme"],
   typography: SidebarTypography,
@@ -98,7 +129,7 @@ export function createSidebarTextStyles(
   } as const;
 }
 
-export type SidebarTextStyles = ReturnType<typeof createSidebarTextStyles>;
+type SidebarTextStyles = ReturnType<typeof createSidebarTextStyles>;
 
 export interface SidebarContextValue {
   readonly theme: PluginSidebarViewProps["theme"];
@@ -119,12 +150,7 @@ export interface SidebarContextValue {
   readonly onFinishWorkspaceRename: () => void;
   readonly onDragStart: () => void;
   readonly onToggleCollapse: (projectKey: string) => void;
-  readonly onOpenProjectMenu: (
-    projectRef: ProjectRef,
-    projectName: string,
-    projectPath: string,
-    anchor: MenuAnchor,
-  ) => void;
+  readonly onOpenProjectMenu: (projectRef: ProjectRef, anchor: MenuAnchor) => void;
   readonly onOpenWorkspaceMenu: (
     workspaceRef: WorkspaceRef,
     anchor: MenuAnchor,
@@ -159,9 +185,149 @@ export function isPressableActive(state: PressableStateCallbackType): boolean {
   return state.pressed || Boolean((state as { hovered?: boolean }).hovered);
 }
 
+export function useSerializedSettingsSave<Schema extends ZodType>(
+  state: SettingsState<Schema>,
+  onSaveFailed?: () => void,
+) {
+  type Value = ZodOutput<Schema>;
+  const ctx = useRef({
+    state,
+    onFail: onSaveFailed,
+    queue: [] as { updater: (current: Value) => Value | null; resolve: (ok: boolean) => void }[],
+    inFlight: false,
+    awaitingRev: null as string | null,
+    lastSaved: null as { rev: string; values: Value } | null,
+    timer: null as ReturnType<typeof setTimeout> | null,
+    mounted: true,
+  });
+  ctx.current.state = state;
+  ctx.current.onFail = onSaveFailed;
+
+  const clearTimer = () => {
+    if (ctx.current.timer !== null) {
+      clearTimeout(ctx.current.timer);
+      ctx.current.timer = null;
+    }
+  };
+
+  const flush = useCallback(() => {
+    const c = ctx.current;
+    if (!c.mounted || c.inFlight || c.queue.length === 0) return;
+    if (c.state.status !== "ready") {
+      for (const item of c.queue.splice(0)) item.resolve(false);
+      return;
+    }
+    if (c.state.saving) return;
+
+    const scheduleWait = () => {
+      if (c.timer !== null) return;
+      c.timer = setTimeout(() => {
+        c.timer = null;
+        c.awaitingRev = null;
+        flush();
+      }, 2000);
+    };
+
+    if (c.awaitingRev !== null && c.state.revision === c.awaitingRev) return scheduleWait();
+
+    const baseValues =
+      c.lastSaved !== null && c.state.revision === c.lastSaved.rev
+        ? c.lastSaved.values
+        : c.state.values;
+    c.awaitingRev = null;
+    clearTimer();
+
+    const batch = c.queue.splice(0);
+    const finishBatch = (ok: boolean) => {
+      for (const entry of batch) entry.resolve(ok);
+      if (c.queue.length > 0) void Promise.resolve().then(flush);
+    };
+
+    let nextValues = baseValues;
+    let changed = false;
+    try {
+      for (const entry of batch) {
+        const updated = entry.updater(nextValues);
+        if (updated !== null) {
+          nextValues = updated;
+          changed = true;
+        }
+      }
+    } catch {
+      c.onFail?.();
+      return finishBatch(false);
+    }
+
+    if (!changed) return finishBatch(true);
+
+    const revUsed = c.state.revision;
+    c.inFlight = true;
+    void c.state
+      .save(nextValues, revUsed)
+      .then((ok) => ok, () => false)
+      .then((ok) => {
+        c.inFlight = false;
+        for (const entry of batch) entry.resolve(ok);
+        if (!c.mounted) return;
+        if (!ok || (c.state.status === "ready" && c.state.revision !== revUsed)) {
+          c.awaitingRev = null;
+          c.lastSaved = null;
+          clearTimer();
+          if (!ok) c.onFail?.();
+          if (c.queue.length > 0) void Promise.resolve().then(flush);
+        } else {
+          c.awaitingRev = revUsed;
+          c.lastSaved = { rev: revUsed, values: nextValues };
+          if (c.queue.length > 0) scheduleWait();
+        }
+      });
+  }, []);
+
+  const readyRevision = state.status === "ready" ? state.revision : null;
+  useEffect(() => {
+    const c = ctx.current;
+    if (
+      state.status === "ready" &&
+      !state.saving &&
+      (c.awaitingRev === null || state.revision !== c.awaitingRev)
+    ) {
+      if (c.lastSaved !== null && state.revision !== c.lastSaved.rev) c.lastSaved = null;
+      c.awaitingRev = null;
+      clearTimer();
+      flush();
+    }
+  }, [flush, readyRevision, state.saving, state.status]);
+
+  useEffect(() => {
+    ctx.current.mounted = true;
+    return () => {
+      ctx.current.mounted = false;
+      clearTimer();
+      for (const item of ctx.current.queue.splice(0)) item.resolve(false);
+    };
+  }, []);
+
+  return useCallback(
+    (updater: (current: Value) => Value | null): Promise<boolean> => {
+      if (ctx.current.state.status !== "ready") return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        ctx.current.queue.push({ updater, resolve });
+        flush();
+      });
+    },
+    [flush],
+  );
+}
+
 export function eventAnchor(event: GestureResponderEvent): MenuAnchor {
+  const { pageX, pageY } = event.nativeEvent;
   return {
-    rect: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY, width: 0, height: 0 },
+    rect: {
+      x: Number.isFinite(pageX) ? pageX : 16,
+      y: Number.isFinite(pageY) ? pageY : 80,
+      width: 0,
+      height: 0,
+    },
     align: "start",
     offset: 0,
   };
@@ -197,9 +363,11 @@ function measureAnchor(
   return new Promise((resolve) => {
     try {
       node.measureInWindow((x, y, width, height) =>
-        resolve(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
-          ? { x, y, width, height }
-          : fallback),
+        resolve(
+          Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
+            ? { x, y, width, height }
+            : fallback,
+        ),
       );
     } catch {
       resolve(fallback);
@@ -208,8 +376,9 @@ function measureAnchor(
 }
 
 const uiStyles = StyleSheet.create({
-  dropLine: { height: 2, marginHorizontal: 8, borderRadius: 1 },
-  dropLineSpaced: { marginVertical: 2 },
+  dropLine: { position: "absolute", left: 8, right: 8, height: 2, borderRadius: 1, zIndex: 2 },
+  dropLineBefore: { top: -1 },
+  dropLineAfter: { bottom: -1 },
   iconButton: { borderRadius: 6, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   modalBody: { gap: 14 },
   modalButton: {
@@ -227,10 +396,15 @@ const uiStyles = StyleSheet.create({
   disabled: { opacity: 0.45 },
 });
 
-export function DropLine({ color, spaced = false }: { color: string; spaced?: boolean }) {
+export function DropLine({ color, edge }: { color: string; edge: DropEdge }) {
   return (
     <View
-      style={[uiStyles.dropLine, spaced ? uiStyles.dropLineSpaced : null, { backgroundColor: color }]}
+      pointerEvents="none"
+      style={[
+        uiStyles.dropLine,
+        edge === "before" ? uiStyles.dropLineBefore : uiStyles.dropLineAfter,
+        { backgroundColor: color },
+      ]}
     />
   );
 }
@@ -253,7 +427,7 @@ export function IconActionButton({
   const { theme, metrics } = useSidebarContext();
   const ref = useRef<View>(null);
 
-  useEffect(() => (tooltip ? attachWebTooltip(ref.current, tooltip) : undefined), [tooltip]);
+  useEffect(() => (Platform.OS === "web" && tooltip ? attachWebTooltip(ref.current, tooltip) : undefined), [tooltip]);
 
   return (
     <View ref={ref} collapsable={false}>
@@ -390,6 +564,7 @@ export function ModalTextInput({
   fontSize?: number;
 }) {
   const { theme, typography } = useSidebarContext();
+  const nativeSubmit = onSubmit && Platform.OS !== "web" ? onSubmit : undefined;
   return (
     <TextInput
       autoFocus={autoFocus}
@@ -397,8 +572,8 @@ export function ModalTextInput({
       value={value}
       onChangeText={onChangeText}
       onKeyPress={onSubmit ? (event) => handleEnterKey(event, onSubmit) : undefined}
-      onSubmitEditing={onSubmit}
-      submitBehavior={onSubmit && Platform.OS !== "web" ? "submit" : undefined}
+      onSubmitEditing={nativeSubmit}
+      submitBehavior={nativeSubmit ? "submit" : undefined}
       returnKeyType={onSubmit ? "done" : undefined}
       placeholder={placeholder}
       placeholderTextColor={theme.colors.foregroundMuted}

@@ -4,12 +4,11 @@ import { Icon, ProjectIcon } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { reorderKeyList, sortByCustomOrder } from "../shared/settings";
-import type { MenuAnchor } from "./context-menu";
+import { applyScopedProjectOrder, buildVisibleWorkspaceForest } from "./sidebar-helpers";
 import {
   DropLine,
   eventAnchor,
   IconActionButton,
-  shallowEqualRecord,
   useSidebarContext,
   type WorkspaceReorderContext,
 } from "./sidebar-ui";
@@ -23,6 +22,13 @@ import {
   isWebDragActiveOrRecent,
 } from "./web";
 import { WorkspaceRow } from "./workspace-row";
+
+const EMPTY_WORKSPACES: readonly WorkspaceRef[] = [];
+const EMPTY_TREE = {
+  roots: EMPTY_WORKSPACES,
+  childrenByParent: null as ReadonlyMap<string, readonly WorkspaceRef[]> | null,
+  reorderContext: undefined as WorkspaceReorderContext | undefined,
+};
 
 const staticStyles = StyleSheet.create({
   blockCollapsed: { paddingBottom: 0 },
@@ -58,17 +64,14 @@ const staticStyles = StyleSheet.create({
   newWorkspaceText: { fontWeight: "400" },
 });
 
-function selectProjectHeader(project: PluginProjectSnapshot) {
-  return { displayName: project.displayName, rootPath: project.rootPath };
-}
+const selectProjectDisplayName = (project: PluginProjectSnapshot) => project.displayName;
 
 function WorkspaceTree({
   reference,
   projectKey,
   activeWorkspaceKey,
   renamingWorkspaceKey,
-  allVisibleKeys,
-  childrenByParentKey,
+  childrenByParent,
   rootReorderContext,
   depth,
   onReorderWorkspace,
@@ -77,21 +80,18 @@ function WorkspaceTree({
   projectKey: string;
   activeWorkspaceKey: string | null;
   renamingWorkspaceKey: string | null;
-  allVisibleKeys: ReadonlySet<string> | null;
-  childrenByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  childrenByParent: ReadonlyMap<string, readonly WorkspaceRef[]>;
   rootReorderContext?: WorkspaceReorderContext;
   depth: number;
   onReorderWorkspace: (draggedKey: string, targetKey: string, edge: DropEdge) => void;
 }) {
-  const rawChildren = depth < 3 && allVisibleKeys ? childrenByParentKey.get(reference.key) : undefined;
-  const visibleChildren = rawChildren?.filter((child) => allVisibleKeys!.has(child.key));
-
+  const visibleChildren = childrenByParent.get(reference.key);
   const row = (
     <WorkspaceRow
       reference={reference}
       projectKey={projectKey}
       isSelected={activeWorkspaceKey === reference.key}
-      indent={depth * 14}
+      indent={Math.min(depth, 3) * 14}
       draggable={depth === 0}
       reorderContext={depth === 0 ? rootReorderContext : undefined}
       isRenaming={renamingWorkspaceKey === reference.key}
@@ -111,8 +111,7 @@ function WorkspaceTree({
           projectKey={projectKey}
           activeWorkspaceKey={activeWorkspaceKey}
           renamingWorkspaceKey={renamingWorkspaceKey}
-          allVisibleKeys={allVisibleKeys}
-          childrenByParentKey={childrenByParentKey}
+          childrenByParent={childrenByParent}
           depth={depth + 1}
           onReorderWorkspace={onReorderWorkspace}
         />
@@ -125,20 +124,20 @@ const ProjectHeader = memo(function ProjectHeader({
   projectRef,
   tabId,
   displayName,
-  rootPath,
   hostLabel,
   showHostBadge,
   collapsed,
+  dropEdge,
   onDraggingChange,
   onDropEdgeChange,
 }: {
   projectRef: ProjectRef;
   tabId: string;
   displayName: string;
-  rootPath: string;
   hostLabel?: string | null;
   showHostBadge: boolean;
   collapsed: boolean;
+  dropEdge: DropEdge | null;
   onDraggingChange: (dragging: boolean) => void;
   onDropEdgeChange: (edge: DropEdge | null) => void;
 }) {
@@ -158,11 +157,9 @@ const ProjectHeader = memo(function ProjectHeader({
   const headerRef = useRef<View>(null);
   const [isHeaderHovered, setIsHeaderHovered] = useState(false);
 
-  const openMenuAt = (anchor: MenuAnchor) =>
-    onOpenProjectMenu(projectRef, displayName, rootPath, anchor);
-
   const cb = {
-    openMenuAt,
+    projectRef,
+    onOpenProjectMenu,
     onDragProjectChange,
     onDragStart,
     onReorderProject,
@@ -175,6 +172,7 @@ const ProjectHeader = memo(function ProjectHeader({
   const enableDesktopHover = Platform.OS === "web" && !compact;
 
   useEffect(() => {
+    if (Platform.OS !== "web") return;
     const cleanups = [
       attachWebDraggable(
         headerRef.current,
@@ -197,11 +195,10 @@ const ProjectHeader = memo(function ProjectHeader({
         scopeKey: tabId,
         axis: "vertical",
         onEdgeChange: (edge) => callbacksRef.current.onDropEdgeChange(edge),
-        onDrop: (draggedKey, edge) =>
-          callbacksRef.current.onReorderProject(draggedKey, projectRef.key, edge),
+        onDrop: (draggedKey, edge) => callbacksRef.current.onReorderProject(draggedKey, projectRef.key, edge),
       }),
       attachWebContextMenu(headerRef.current, (rect) =>
-        callbacksRef.current.openMenuAt({ rect, align: "start", offset: 0 }),
+        callbacksRef.current.onOpenProjectMenu(callbacksRef.current.projectRef, { rect, align: "start", offset: 0 }),
       ),
     ];
     if (enableDesktopHover) cleanups.push(attachWebHover(headerRef.current, setIsHeaderHovered));
@@ -223,6 +220,7 @@ const ProjectHeader = memo(function ProjectHeader({
         { minHeight: metrics.headerMinHeight, paddingVertical: metrics.projectPaddingVertical },
       ]}
     >
+      {dropEdge ? <DropLine color={theme.colors.accent} edge={dropEdge} /> : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t(
@@ -232,7 +230,7 @@ const ProjectHeader = memo(function ProjectHeader({
         onPress={() => {
           if (!isWebDragActiveOrRecent()) onToggleCollapse(projectRef.key);
         }}
-        onLongPress={Platform.OS === "web" ? undefined : (event) => openMenuAt(eventAnchor(event))}
+        onLongPress={Platform.OS === "web" ? undefined : (event) => onOpenProjectMenu(projectRef, eventAnchor(event))}
         style={staticStyles.projectMain}
       >
         <ProjectIcon project={projectRef} displayName={displayName} size={metrics.projectIconSize} />
@@ -267,10 +265,10 @@ const ProjectHeader = memo(function ProjectHeader({
           />
         ) : null}
         <IconActionButton
-          icon="MoreVertical"
+          icon="EllipsisVertical"
           iconSize={metrics.iconSize}
           accessibilityLabel={t("sidebar.projectMenuA11y", { name: displayName })}
-          onPressAnchor={(rect) => openMenuAt({ rect, align: "end", offset: 4 })}
+          onPressAnchor={(rect) => onOpenProjectMenu(projectRef, { rect, align: "end", offset: 4 })}
         />
       </View>
     </View>
@@ -312,58 +310,57 @@ export const ProjectSection = memo(function ProjectSection({
     onOpenProject,
     onReorderWorkspaces,
   } = useSidebarContext();
-  const project = useProject(projectRef, selectProjectHeader, shallowEqualRecord);
+  const displayName = useProject(projectRef, selectProjectDisplayName);
   const [isDragging, setIsDragging] = useState(false);
   const [dropEdge, setDropEdge] = useState<DropEdge | null>(null);
 
   const orderedWorkspaces = useMemo(() => {
+    if (collapsed || workspaces.length === 0) return EMPTY_WORKSPACES;
     if (sortWorkspacesBy !== "custom" || !workspaceOrder?.length) return workspaces;
     return sortByCustomOrder(workspaces, (ref) => ref.key, workspaceOrder);
-  }, [sortWorkspacesBy, workspaceOrder, workspaces]);
+  }, [collapsed, sortWorkspacesBy, workspaceOrder, workspaces]);
 
-  const { roots, visibleKeys, reorderContext } = useMemo(() => {
-    if (!nestChildWorkspaces) {
+  const { roots, childrenByParent, reorderContext } = useMemo(() => {
+    if (collapsed || orderedWorkspaces.length === 0) return EMPTY_TREE;
+    if (!nestChildWorkspaces || childrenByParentKey.size === 0) {
       return {
         roots: orderedWorkspaces,
-        visibleKeys: null,
+        childrenByParent: null,
         reorderContext:
           sortWorkspacesBy === "custom"
             ? { projectKey: projectRef.key, orderedKeys: orderedWorkspaces.map((ref) => ref.key) }
             : undefined,
       };
     }
-    const keys = new Set(orderedWorkspaces.map((ref) => ref.key));
-    const childKeys = new Set<string>();
-    for (const ref of orderedWorkspaces) {
-      const children = childrenByParentKey.get(ref.key);
-      if (!children) continue;
-      for (const child of children) if (keys.has(child.key)) childKeys.add(child.key);
-    }
-    const nestedRoots = orderedWorkspaces.filter((ref) => !childKeys.has(ref.key));
+    const forest = buildVisibleWorkspaceForest(orderedWorkspaces, childrenByParentKey);
     return {
-      roots: nestedRoots,
-      visibleKeys: keys,
+      roots: forest.roots,
+      childrenByParent: forest.childrenByParent.size > 0 ? forest.childrenByParent : null,
       reorderContext:
         sortWorkspacesBy === "custom"
-          ? { projectKey: projectRef.key, orderedKeys: nestedRoots.map((ref) => ref.key) }
+          ? { projectKey: projectRef.key, orderedKeys: forest.roots.map((ref) => ref.key) }
           : undefined,
     };
-  }, [childrenByParentKey, nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy]);
+  }, [childrenByParentKey, collapsed, nestChildWorkspaces, orderedWorkspaces, projectRef.key, sortWorkspacesBy]);
 
   const handleReorderWorkspace = useCallback(
     (draggedKey: string, targetKey: string, edge: DropEdge) => {
-      const nextOrder = reorderKeyList(
-        orderedWorkspaces.map((ref) => ref.key),
-        draggedKey,
-        targetKey,
-        edge,
-      );
-      if (nextOrder) onReorderWorkspaces(projectRef.key, nextOrder);
+      const rootKeys = roots.map((ref) => ref.key);
+      const reorderedRoots = reorderKeyList(rootKeys, draggedKey, targetKey, edge);
+      if (!reorderedRoots) return;
+      const nextOrder = childrenByParent
+        ? applyScopedProjectOrder({
+            allTabProjectKeys: orderedWorkspaces.map((ref) => ref.key),
+            scopedGroupKeys: rootKeys,
+            reorderedGroupKeys: reorderedRoots,
+          })
+        : reorderedRoots;
+      onReorderWorkspaces(projectRef.key, nextOrder);
     },
-    [onReorderWorkspaces, orderedWorkspaces, projectRef.key],
+    [childrenByParent, onReorderWorkspaces, orderedWorkspaces, projectRef.key, roots],
   );
 
-  if (!project) return null;
+  if (displayName === null) return null;
 
   return (
     <View
@@ -372,39 +369,50 @@ export const ProjectSection = memo(function ProjectSection({
         isDragging ? staticStyles.blockDragging : null,
       ]}
     >
-      {dropEdge === "before" ? <DropLine color={theme.colors.accent} spaced /> : null}
       <ProjectHeader
         projectRef={projectRef}
         tabId={tabId}
-        displayName={project.displayName}
-        rootPath={project.rootPath}
+        displayName={displayName}
         hostLabel={hostLabel}
         showHostBadge={showHostBadge}
         collapsed={collapsed}
+        dropEdge={dropEdge}
         onDraggingChange={setIsDragging}
         onDropEdgeChange={setDropEdge}
       />
 
       {!collapsed ? (
         <View>
-          {roots.map((workspaceRef) => (
-            <WorkspaceTree
-              key={workspaceRef.key}
-              reference={workspaceRef}
-              projectKey={projectRef.key}
-              activeWorkspaceKey={activeWorkspaceKey}
-              renamingWorkspaceKey={renamingWorkspaceKey}
-              allVisibleKeys={visibleKeys}
-              childrenByParentKey={childrenByParentKey}
-              rootReorderContext={reorderContext}
-              depth={0}
-              onReorderWorkspace={handleReorderWorkspace}
-            />
-          ))}
+          {childrenByParent
+            ? roots.map((workspaceRef) => (
+                <WorkspaceTree
+                  key={workspaceRef.key}
+                  reference={workspaceRef}
+                  projectKey={projectRef.key}
+                  activeWorkspaceKey={activeWorkspaceKey}
+                  renamingWorkspaceKey={renamingWorkspaceKey}
+                  childrenByParent={childrenByParent}
+                  rootReorderContext={reorderContext}
+                  depth={0}
+                  onReorderWorkspace={handleReorderWorkspace}
+                />
+              ))
+            : roots.map((workspaceRef) => (
+                <WorkspaceRow
+                  key={workspaceRef.key}
+                  reference={workspaceRef}
+                  projectKey={projectRef.key}
+                  isSelected={activeWorkspaceKey === workspaceRef.key}
+                  draggable
+                  reorderContext={reorderContext}
+                  isRenaming={renamingWorkspaceKey === workspaceRef.key}
+                  onReorderWorkspace={handleReorderWorkspace}
+                />
+              ))}
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t("sidebar.newWorkspaceInProjectA11y", { name: project.displayName })}
+            accessibilityLabel={t("sidebar.newWorkspaceInProjectA11y", { name: displayName })}
             onPress={() => onOpenProject(projectRef)}
             style={[
               staticStyles.newWorkspaceRow,
@@ -418,7 +426,6 @@ export const ProjectSection = memo(function ProjectSection({
           </Pressable>
         </View>
       ) : null}
-      {dropEdge === "after" ? <DropLine color={theme.colors.accent} spaced /> : null}
     </View>
   );
 });
